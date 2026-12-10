@@ -25,15 +25,14 @@ if [ ! -x ".venv/bin/python" ]; then
   "$PY" -m venv .venv
 fi
 
-# 3) use that venv
-# shellcheck disable=SC1091
-source .venv/bin/activate
-
-# first run (or new deps): install requirements
+# 3) use that venv — by explicit path, NOT `source activate`: venv activate
+# scripts bake in absolute paths and a renamed/moved repo folder makes them
+# point nowhere, silently falling back to the system python (this bit us).
+# .venv/bin/python is a symlink to the system interpreter and works at any path.
 if ! .venv/bin/python -c "import webview, fastapi, uvicorn, httpx, pptx, docx, openpyxl, reportlab, PIL" >/dev/null 2>&1; then
   echo "[su1ra] installing backend requirements ..."
-  pip install --upgrade pip >/dev/null
-  pip install -r backend/requirements.txt pillow
+  .venv/bin/python -m pip install --upgrade pip >/dev/null
+  .venv/bin/python -m pip install -r backend/requirements.txt pillow
 fi
 
 # frontend must be built for the app to serve the ui
@@ -50,8 +49,8 @@ if [ ! -f "frontend/dist/index.html" ]; then
 fi
 
 # 4) run the app (no exec — keep the terminal readable if it crashes)
-echo "[su1ra] starting (python: $(command -v python))"
-python desktop.py
+echo "[su1ra] starting (python: $(.venv/bin/python -c 'import sys; print(sys.executable)'))"
+.venv/bin/python desktop.py
 rc=$?
 if [ $rc -ne 0 ]; then
   echo

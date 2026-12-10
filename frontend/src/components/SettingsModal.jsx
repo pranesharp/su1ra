@@ -135,8 +135,15 @@ function ModelSelect({ label, value, onChange, models }) {
   )
 }
 
-export default function SettingsModal({ status, conversation, accent, sandboxTools, sandboxBackend, model, models, loadout, view, onViewChange, bgBrightness, bgContrast, engine, engineVulkan, engineIgpu, workspace, defaultSystemPrompt, defaultSystemPromptCasual, mode, onSave, onClose, onOpenModels, onServerChanged }) {
+export default function SettingsModal({ status, conversation, accent, sandboxTools, sandboxBackend, model, models, loadout, view, onViewChange, bgBrightness, bgContrast, engine, engineVulkan, engineIgpu, provider, compatBaseUrl, compatApiKeySet, compatMaxTokens, launchProfiles, onLaunched, workspace, defaultSystemPrompt, defaultSystemPromptCasual, mode, onSave, onClose, onOpenModels, onServerChanged }) {
   const [ollamaUrl, setOllamaUrl] = useState(status?.url || 'http://localhost:11434')
+  // which SERVER su1ra talks to (ollama native | any OpenAI-compatible /v1).
+  // NOT the `engine` prop below — that stays the ollama DEVICE selector.
+  const [providerSel, setProviderSel] = useState(provider === 'openai_compat' ? 'openai_compat' : 'ollama')
+  const [compatUrl, setCompatUrl] = useState(compatBaseUrl || 'http://127.0.0.1:8080/v1')
+  const [compatKey, setCompatKey] = useState('')
+  const [compatMax, setCompatMax] = useState(compatMaxTokens ? String(compatMaxTokens) : '')
+  const [compatMsg, setCompatMsg] = useState('')
   // Show the EFFECTIVE prompt: per-chat override when set, else the mode's
   // default (build = sysp.txt; casual = its own default, empty out of the
   // box). Each mode's default is stored and edited separately — the bundled
@@ -195,7 +202,7 @@ export default function SettingsModal({ status, conversation, accent, sandboxToo
 
   async function restartServer() {
     setRestartBusy(true)
-    setRestartMsg('// restarting server… (loaded models drop)')
+    setRestartMsg('// restarting server... (loaded models drop)')
     try {
       const r = await fetch('/api/ollama/restart', { method: 'POST' })
       const res = await r.json()
@@ -211,8 +218,96 @@ export default function SettingsModal({ status, conversation, accent, sandboxToo
     setRestartBusy(false)
     fetchGpu()
   }
+
+  // [ test connection ] — probe whatever is configured (saved settings, or
+  // the unsaved base_url/key typed right here via the request body)
+  async function testConnection() {
+    setTestBusy(true)
+    setTestMsg('// probing...')
+    try {
+      const body = { base_url: providerSel === 'openai_compat' ? compatUrl.trim() : '', ...(compatKey.trim() ? { api_key: compatKey.trim() } : {}) }
+      const r = await fetch('/api/provider/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      const res = await r.json()
+      if (res.ok) {
+        setTestMsg(`// ok — ${res.models?.length || 0} model(s): ${res.models?.slice(0, 5).join(', ') || '(none loaded)'}${res.models?.length > 5 ? ' ...' : ''} (${res.latency_ms ?? '—'} ms)`)
+      } else {
+        setTestMsg(`// failed: ${res.error || 'unreachable'}`)
+      }
+    } catch (err) {
+      setTestMsg(`// probe failed: ${err.message}`)
+    }
+    setTestBusy(false)
+  }
   const [extMsg, setExtMsg] = useState(null)
   const [watching, setWatching] = useState(false)
+  const [testBusy, setTestBusy] = useState(false)
+  const [testMsg, setTestMsg] = useState('')
+  const [launchOpts, setLaunchOpts] = useState(null)
+  const [launchBusy, setLaunchBusy] = useState('')
+  const [launchMsg, setLaunchMsg] = useState('')
+  const [profiles, setProfiles] = useState(launchProfiles || [])
+  const [newProf, setNewProf] = useState({ name: '', command: '', cwd: '', url: '' })
+  const [launchGguf, setLaunchGguf] = useState('')
+  const [launchCtx, setLaunchCtx] = useState('8192')
+
+  // launch options (binaries, ggufs) — fetched when the compat panel shows
+  useEffect(() => {
+    if (providerSel !== 'openai_compat' || launchOpts) return
+    fetch('/api/provider/launch/options').then((r) => r.json()).then(setLaunchOpts).catch(() => {})
+  }, [providerSel, launchOpts])
+
+  async function doLaunch(profile, extra = {}) {
+    setLaunchBusy(profile)
+    setLaunchMsg('// starting...')
+    try {
+      const r = await fetch('/api/provider/launch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ profile, ...extra }) })
+      const res = await r.json()
+      if (res.ok && res.health?.ok) {
+        setLaunchMsg(`// ${res.profile} up at ${res.url} — models: ${res.health.models?.join(', ') || '(none loaded)'}\n// log: ${res.log}`)
+        onLaunched?.(res)  // App saves the url + refreshes status/models
+      } else if (res.ok) {
+        setLaunchMsg(`// ${res.note || 'started but not answering yet'} at ${res.url}\n// log: ${res.log}`)
+        onLaunched?.(res)  // url is known + already saved server-side
+      } else {
+        setLaunchMsg(`// ${res.error || 'launch failed'}`)
+      }
+      setLaunchOpts(null) // refetch (running state changed)
+    } catch (err) {
+      setLaunchMsg(`// launch failed: ${err.message}`)
+    }
+    setLaunchBusy('')
+  }
+
+  async function stopLaunched() {
+    setLaunchBusy('__stop')
+    try {
+      const r = await fetch('/api/provider/launch/stop', { method: 'POST' })
+      const res = await r.json()
+      setLaunchMsg(res.stopped?.length ? `// stopped: ${res.stopped.join(', ')}` : '// nothing running that su1ra started')
+      setLaunchOpts(null)
+      onServerChanged?.()
+    } catch (err) {
+      setLaunchMsg(`// stop failed: ${err.message}`)
+    }
+    setLaunchBusy('')
+  }
+
+  function addProfile() {
+    if (!newProf.name.trim() || !newProf.command.trim()) return
+    const next = [...profiles.filter((p) => p.name !== newProf.name.trim()), {
+      name: newProf.name.trim(), command: newProf.command.trim(),
+      cwd: newProf.cwd.trim(), url: newProf.url.trim(),
+    }]
+    setProfiles(next)
+    commitNow({ launchProfiles: next })
+    setNewProf({ name: '', command: '', cwd: '', url: '' })
+  }
+
+  function removeProfile(name) {
+    const next = profiles.filter((p) => p.name !== name)
+    setProfiles(next)
+    commitNow({ launchProfiles: next })
+  }
   const watchMtimeRef = useRef(null)
   const pollRef = useRef(null)
 
@@ -265,6 +360,10 @@ export default function SettingsModal({ status, conversation, accent, sandboxToo
           engine: engineSel,
           engineVulkan: vulkanOn,
           engineIgpu: igpuOn,
+          provider: providerSel,
+          compatBaseUrl: compatUrl.trim(),
+          ...(compatKey.trim() ? { compatApiKey: compatKey.trim() } : {}),
+          compatMaxTokens: parseInt(compatMax, 10) || 0,
         }
   }
   const buildRef = useRef(buildPayload)
@@ -302,7 +401,7 @@ export default function SettingsModal({ status, conversation, accent, sandboxToo
         .catch(() => setSaveState('error'))
     }, 500)
     return () => clearTimeout(t)
-  }, [ollamaUrl, systemPrompt, temperature, ctxText, selectedAccent, sandboxOn, backendSel, casualModel, codeModel, casualCtxText, codeCtxText, casualThink, codeThink, bgB, bgC, engineSel, vulkanOn, igpuOn])
+  }, [ollamaUrl, systemPrompt, temperature, ctxText, selectedAccent, sandboxOn, backendSel, casualModel, codeModel, casualCtxText, codeCtxText, casualThink, codeThink, bgB, bgC, engineSel, vulkanOn, igpuOn, providerSel, compatUrl, compatKey, compatMax])
   // flush-on-unmount: fire-and-forget, no setState (we're unmounting)
   useEffect(
     () => () => {
@@ -564,10 +663,145 @@ export default function SettingsModal({ status, conversation, accent, sandboxToo
           <p className="prompt-note">// active project: {workspace?.project || '(none — /cd <name>)'} · /mkdir creates · /cd switches · saved on blur/Enter{wsMsg ? ` ${wsMsg}` : ''}</p>
         </label>
         <div className="hub-launch">
+          <div className="hub-title">Inference provider</div>
+          <div className="hub-sub">which server su1ra talks to — ollama, or any OpenAI-compatible /v1 server (llama.cpp, LM Studio, vLLM, Strata...)</div>
+        </div>
+        <label>
+          <span>Provider</span>
+          <div className="think-toggle">
+            <button
+              className={`btn-ghost${providerSel === 'ollama' ? ' on' : ''}`}
+              onClick={() => { setProviderSel('ollama'); commitNow({ provider: 'ollama' }) }}
+            >
+              [ ollama ]
+            </button>
+            <button
+              className={`btn-ghost${providerSel === 'openai_compat' ? ' on' : ''}`}
+              onClick={() => { setProviderSel('openai_compat'); commitNow({ provider: 'openai_compat', compatBaseUrl: compatUrl.trim() }) }}
+            >
+              [ openai-compatible ]
+            </button>
+          </div>
+        </label>
+        {providerSel === 'openai_compat' && (
+          <div>
+            <label>
+              <span>Server base URL</span>
+              <input
+                type="text"
+                spellCheck={false}
+                value={compatUrl}
+                placeholder="http://127.0.0.1:8080/v1"
+                onChange={(e) => setCompatUrl(e.target.value)}
+                onBlur={() => commitNow({ compatBaseUrl: compatUrl.trim() })}
+                onKeyDown={(e) => { if (e.key === 'Enter') e.target.blur() }}
+              />
+            </label>
+            <p className="prompt-note">// presets:
+              {['llama.cpp http://127.0.0.1:8080/v1', 'LM Studio http://localhost:1234/v1', 'Strata http://127.0.0.1:8080/v1'].map((p) => (
+                <button key={p} className="btn-ghost" style={{ marginLeft: 6 }} onClick={() => { const u = p.split(' ')[1]; setCompatUrl(u); commitNow({ compatBaseUrl: u }) }}>{p.split(' ')[0]}</button>
+              ))}
+            </p>
+            <label>
+              <span>API key {compatApiKeySet ? '(saved — type to replace)' : '(optional)'}</span>
+              <input
+                type="password"
+                value={compatKey}
+                placeholder={compatApiKeySet ? '••••••••' : 'not required by most local servers'}
+                onChange={(e) => setCompatKey(e.target.value)}
+                onBlur={() => { if (compatKey.trim()) { commitNow({ compatApiKey: compatKey.trim() }); setCompatKey('') } }}
+                onKeyDown={(e) => { if (e.key === 'Enter') e.target.blur() }}
+              />
+            </label>
+            <label>
+              <span>max_tokens cap (0 = none — stops runaway reasoning; the stop button always works)</span>
+              <input
+                type="text"
+                value={compatMax}
+                placeholder="0"
+                onChange={(e) => setCompatMax(e.target.value.replace(/[^0-9]/g, ''))}
+                onBlur={() => commitNow({ compatMaxTokens: parseInt(compatMax, 10) || 0 })}
+                onKeyDown={(e) => { if (e.key === 'Enter') e.target.blur() }}
+              />
+            </label>
+            <div className="prompt-actions">
+              <button className="btn-ghost" onClick={testConnection} disabled={testBusy}>[ test connection ]</button>
+              {testMsg && <span className="prompt-note" style={{ margin: 0 }}>{testMsg}</span>}
+            </div>
+            <div className="hub-launch">
+              <div className="hub-title">Start a server from here</div>
+              <div className="hub-sub">su1ra launches it, saves the url, and lists its models — /eject stops what su1ra started</div>
+            </div>
+            {launchOpts?.llamacpp?.binary && (
+              <label>
+                <span>llama.cpp — model file (.gguf){launchOpts.llamacpp.ggufs.length > 1 ? '' : launchOpts.llamacpp.ggufs.length === 1 ? '' : ' — none found (~/models, ~/Downloads, ~/.cache/llama.cpp)'}</span>
+                <div className="slider-row" style={{ gap: 8 }}>
+                  <select
+                    value={launchGguf}
+                    onChange={(e) => setLaunchGguf(e.target.value)}
+                    style={{ flex: 1 }}
+                  >
+                    <option value="">(first found)</option>
+                    {launchOpts.llamacpp.ggufs.map((g) => <option key={g} value={g}>{g.split('/').pop()}</option>)}
+                  </select>
+                  <input
+                    type="text"
+                    value={launchCtx}
+                    onChange={(e) => setLaunchCtx(e.target.value.replace(/[^0-9]/g, ''))}
+                    style={{ width: 90 }}
+                    title="context size — fixed at launch for llama.cpp"
+                  />
+                  <button className="btn-accent" disabled={!!launchBusy} onClick={() => doLaunch('llamacpp', { gguf: launchGguf || undefined, ctx: parseInt(launchCtx, 10) || 8192 })}>
+                    {launchBusy === 'llamacpp' ? '[ ... ]' : '[ start ]'}
+                  </button>
+                </div>
+              </label>
+            )}
+            {launchOpts?.lmstudio && (
+              <div className="prompt-actions">
+                <button className="btn-accent" disabled={!!launchBusy} onClick={() => doLaunch('lmstudio')}>
+                  {launchBusy === 'lmstudio' ? '[ ... ]' : '[ start LM Studio server ]'}
+                </button>
+                <span className="prompt-note" style={{ margin: 0 }}>// via lms — load a model in LM Studio's own UI</span>
+              </div>
+            )}
+            {profiles.map((p) => (
+              <div className="prompt-actions" key={p.name}>
+                <button className="btn-accent" disabled={!!launchBusy} onClick={() => doLaunch(p.name)}>
+                  {launchBusy === p.name ? '[ ... ]' : `[ start ${p.name} ]`}
+                </button>
+                <button className="btn-ghost" onClick={() => removeProfile(p.name)}>[ remove ]</button>
+                <span className="prompt-note" style={{ margin: 0 }}>// {p.command}</span>
+              </div>
+            ))}
+            <label>
+              <span>Custom server — name + start command ({'{port}'} gets a free port; url tells su1ra where it answers)</span>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: 6 }}>
+                <input type="text" placeholder="name (strata)" value={newProf.name} onChange={(e) => setNewProf((p) => ({ ...p, name: e.target.value }))} />
+                <input type="text" spellCheck={false} placeholder="start command, e.g. ./strata serve --port {port}" value={newProf.command} onChange={(e) => setNewProf((p) => ({ ...p, command: e.target.value }))} />
+                <input type="text" spellCheck={false} placeholder="url it answers on (http://127.0.0.1:{port}/v1)" value={newProf.url} onChange={(e) => setNewProf((p) => ({ ...p, url: e.target.value }))} />
+                <input type="text" spellCheck={false} placeholder="working dir (optional)" value={newProf.cwd} onChange={(e) => setNewProf((p) => ({ ...p, cwd: e.target.value }))} />
+              </div>
+              <div className="prompt-actions">
+                <button className="btn-ghost" onClick={addProfile} disabled={!newProf.name.trim() || !newProf.command.trim()}>[ save profile ]</button>
+                {launchOpts?.running?.length > 0 && (
+                  <button className="btn-ghost" onClick={stopLaunched} disabled={launchBusy === '__stop'}>
+                    {launchBusy === '__stop' ? '[ ... ]' : `[ stop ${launchOpts.running.join(', ')} ]`}
+                  </button>
+                )}
+                {launchMsg && <span className="prompt-note" style={{ margin: 0, whiteSpace: 'pre-wrap' }}>{launchMsg}</span>}
+              </div>
+            </label>
+            <p className="prompt-note">// model management (pull/rm) is ollama-only — load models in this server's own UI, then /models to list them. /connect probes it.</p>
+          </div>
+        )}
+        <div className="hub-launch" style={{ display: providerSel === 'ollama' ? '' : 'none' }}>
           <div className="hub-title">Need another model?</div>
           <div className="hub-sub">Pull from the Ollama library — e.g. qwen3, gemma3, deepseek-r1</div>
           <button className="btn-accent hub-cta" onClick={onOpenModels}>[ pull models ]</button>
         </div>
+        {providerSel === 'ollama' && (
+        <>
         <div className="hub-launch">
           <div className="hub-title">Engine — CPU or GPU for the Ollama server</div>
           <div className="hub-sub">applies when Su1ra starts the server — restart below to take effect</div>
@@ -640,6 +874,8 @@ export default function SettingsModal({ status, conversation, accent, sandboxToo
           <button className="btn-ghost" onClick={restartServer} disabled={restartBusy}>[ restart server ]</button>
           {restartMsg && <span className="prompt-note" style={{ margin: 0 }}>{restartMsg}</span>}
         </div>
+        </>
+        )}
       </div>
     </div>
   )

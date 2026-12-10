@@ -131,6 +131,14 @@ export const restartServer = () => sendJSON('/api/ollama/restart', 'POST', {})
 
 export const connectServer = () => sendJSON('/api/connect', 'POST', {})
 
+export const testProvider = (data = {}) => sendJSON('/api/provider/test', 'POST', data)
+
+export const getLaunchOptions = () => getJSON('/api/provider/launch/options')
+
+export const launchProvider = (body) => sendJSON('/api/provider/launch', 'POST', body)
+
+export const stopProviderLaunch = () => sendJSON('/api/provider/launch/stop', 'POST', {})
+
 export async function streamChat(body, handlers, signal) {
   const res = await fetch('/api/chat', {
     method: 'POST',

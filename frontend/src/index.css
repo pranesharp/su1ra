@@ -239,6 +239,10 @@ button {
   color: var(--faint);
 }
 
+.meta-ctx { color: var(--faint); cursor: default; }
+.meta-ctx.warm { color: var(--sm-amber, #d9a441); }
+.meta-ctx.hot { color: var(--accent-bright); }
+
 /* ---------- Main column ---------- */
 
 .main {
@@ -2099,6 +2103,50 @@ button {
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 8px;
+}
+
+// /build nudge banner + purge confirm: one row each, above the composer
+.nudge-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 16px;
+  border-top: 1px solid var(--line, rgba(255, 255, 255, 0.08));
+}
+
+.nudge-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.title-editable {
+  cursor: pointer;
+  border-bottom: 1px dashed transparent;
+}
+
+.title-editable:hover {
+  border-bottom-color: currentColor;
+}
+
+.title-edit {
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid var(--accent, #bf264a);
+  color: inherit;
+  font: inherit;
+  outline: none;
+  min-width: 8ch;
+}
+
+/* empty-state launch row: quick-start buttons + status line */
+.launch-quick {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0;
 }
 
 .prompt-note {

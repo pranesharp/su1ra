@@ -134,10 +134,11 @@ def wsl_probe(force=False):
     return commit()
 
 
-def wsl_wrap(workdir, timeout=30):
-    """Full wsl.exe argv running python through bwrap inside the WSL distro.
-    The model's code is NOT in the argv — the caller pipes it on stdin to the
-    final `python3 -I -u -`. None unless the probe has succeeded."""
+def wsl_wrap(workdir, timeout=30, tail=("python3", "-I", "-u", "-")):
+    """Full wsl.exe argv running a program through bwrap inside the WSL
+    distro. The model's code is NOT in the argv — the caller pipes it on
+    stdin to `tail` (python3 reads `-`; bash uses `-s`). None unless the
+    probe has succeeded."""
     if not _wsl_state.get("ok"):
         return None
     distro = _wsl_state["distro"]
@@ -160,5 +161,5 @@ def wsl_wrap(workdir, timeout=30):
         "--setenv", "PYTHONIOENCODING", "utf-8",
         "--",
         "/usr/bin/timeout", "-s", "KILL", str(int(timeout)),
-        "python3", "-I", "-u", "-",
+        *tail,
     ]

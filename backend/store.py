@@ -126,6 +126,12 @@ def init_db():
         conv_columns = {r[1] for r in conn.execute("PRAGMA table_info(conversations)").fetchall()}
         if "code_mode" not in conv_columns:
             conn.execute("ALTER TABLE conversations ADD COLUMN code_mode INTEGER NOT NULL DEFAULT 0")
+        # multi-provider support: which engine produced this chat (NULL = follow
+        # the global `provider` setting). base_url stored WITHOUT the api key.
+        if "provider" not in conv_columns:
+            conn.execute("ALTER TABLE conversations ADD COLUMN provider TEXT")
+        if "provider_base_url" not in conv_columns:
+            conn.execute("ALTER TABLE conversations ADD COLUMN provider_base_url TEXT")
         if "titled_manually" not in conv_columns:
             # 0 = the title was derived (first user message) or AI-generated —
             # both may be replaced by the auto-titler. 1 = the user named this
@@ -273,6 +279,8 @@ def _conversation_dict(row):
         "think": row["think"] if "think" in keys else None,
         "code_mode": bool(row["code_mode"]) if "code_mode" in keys else False,
         "titled_manually": bool(row["titled_manually"]) if "titled_manually" in keys else False,
+        "provider": row["provider"] if "provider" in keys else None,
+        "provider_base_url": row["provider_base_url"] if "provider_base_url" in keys else None,
         "created_at": row["created_at"],
     }
 
@@ -304,7 +312,7 @@ def update_conversation(conversation_id, **fields):
     allowed = {
         k: v
         for k, v in fields.items()
-        if k in ("title", "model", "system_prompt", "temperature", "context_length", "code_mode", "titled_manually") and v is not None
+        if k in ("title", "model", "system_prompt", "temperature", "context_length", "code_mode", "titled_manually", "provider", "provider_base_url") and v is not None
     }
     if "think" in fields:
         allowed["think"] = normalize_think(fields["think"])

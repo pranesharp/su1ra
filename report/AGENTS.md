@@ -9,6 +9,63 @@ keep it current. (Rebuilt 2026-10-13 from git history + report/report/session-lo
 
 - `backend/main.py` — all routes: chat streaming (NDJSON), strict code-mode tool
   gating, IDE `/api/run`, settings GET/PATCH, engine endpoints, ollama setup/start
+- command dispatch (2026-12-10): routes ask the engine's `verb_caps()` (exposed
+  via /api/status; frontend never branches on provider name) — unsupported verbs
+  return structured not_supported/error payloads ("no equivalent on <engine>"),
+  /api/connect probes health under compat, POST /api/provider/test backs
+  [ test connection ] + /connect, /api/disk -> free:None under compat. Frontend:
+  SettingsModal has provider panel (ollama | openai_compat + base_url/key
+  write-only/max_tokens + presets + [ test connection ]); device panel +
+  restart gated to provider==ollama; ModelHub read-only via canPull; /help
+  annotates; /eject //connect print the engine's line; new chats birth-pin
+  provider+provider_base_url (ollama stays NULL).
+- `backend/launch_profiles.py` — GUI launch profiles (2026-12-10): presets
+  llamacpp (finds llama-server + scans ~/models,~/Downloads,~/.cache/llama.cpp
+  for ggufs; `-m gguf -c ctx --port`, ctx FIXED at launch) / lmstudio (`lms
+  server start`, fire-and-forget) / custom user profiles (settings key
+  `launch_profiles`, {name,command,cwd,url}, `{port}` gets a free port).
+  Spawned procs: same discipline as ollama's — atexit kill-on-close,
+  /eject stops them under compat (user-started servers untouched).
+  Routes: GET /api/provider/launch/options, POST /api/provider/launch
+  (auto-saves compat_base_url when provider is openai_compat; runs in a
+  worker thread — never touch the uvicorn loop from it),
+  /api/provider/launch/stop. verb_caps.start/stop go DYNAMIC for
+  openai_compat (detection / has_spawned). ChatView empty state + settings
+  compat panel render launch buttons from status.launch / options.
+  Harness: report/report/repro-engines-launch.py.
+- Tool TIERS (2026-12-10): casual mode arms the read/compute tier —
+  read_document, request_resources, run_python AND run_shell (sandboxed
+  bash, no workspace access); ws_* + builders stay build-only. The armed
+  gate in the chat loop REFUSES non-armed tools (a leaky model calling
+  ws_write in casual gets a one-line "switch to build mode" refusal, not
+  execution). Casual system prompt gains a compute-guidance line (run
+  numbers, don't guess). The mode flag is product intent; the SANDBOX is
+  the safety boundary. Harness: report/report/repro-casual-tools.py.
+- Frontend (2026-12-10): /build nudge (artifact-y casual asks get a
+  [ switch to /build & resend ] banner — NUDGE_RE in App.jsx, never fires
+  on compute asks), /purge with a click-to-confirm banner (typed
+  `/purge confirm` also works; settings/models untouched), and the
+  top-left chat title is click-to-rename (same store path as /rename,
+  titled_manually blocks auto-title).
+- /term (2026-12-10): user's own shell in the right pane — routes
+  POST /api/term/open (NDJSON stream, one session, replaces on re-open;
+  starts in workspace.project_dir() -> root -> $HOME), /api/term/input
+  (raw keystrokes + TIOCSWINSZ resize), /api/term/close. Frontend
+  TermPane.jsx (@xterm/xterm, already a dep) with serialized input fetches.
+  HARD RULE: the terminal is USER-ONLY, never a model tool — TOOLS has no
+  term surface, nothing the model writes can reach it; keep it that way.
+  Harness: report/report/repro-engines-term.py.
+- `backend/engines/` — provider abstraction (2026-12-10): `base.py` (Engine ABC,
+  chunk contract, NotSupportedError verb defaults), `ollama_native.py` (delegates
+  to ollama.py — behavior unchanged), `openai_compat.py` (ONE adapter for every
+  /v1 server: llama.cpp/LM Studio/vLLM/SGLang/Strata/PolyStrata; reasoning +
+  inline <think> -> <think>-wrapped deltas, tool-call fragments -> decoded
+  calls, 429/503 busy retry, usage->stats), `registry.py` (`provider` setting;
+  per-chat conversations.provider/provider_base_url columns pin a chat).
+  NOTE: `engine` settings key REMAINS the Ollama device selector
+  (auto|cpu/gpu + engine_vulkan/engine_igpu) — `provider` is the new server key
+  (ollama | openai_compat) with compat_base_url/compat_api_key (never echoed)
+  /compat_max_tokens. Harness: `report/report/repro-engines-adapter.py`.
 - `backend/ollama.py` — Ollama client; capability detection via /api/show;
   `friendly_load_error`; Job Object kill-on-close for spawned servers (Windows);
   child-reap by parent PID; posix killpg path

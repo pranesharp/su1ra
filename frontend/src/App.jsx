@@ -7,12 +7,14 @@ import Logo from './components/Logo.jsx'
 import SettingsModal from './components/SettingsModal.jsx'
 import ModelHub from './components/ModelHub.jsx'
 import EditorPane from './components/EditorPane.jsx'
+import TermPane from './components/TermPane.jsx'
 import WindowControls from './components/TitleBar.jsx'
 import ArtifactPane from './components/ArtifactPane.jsx'
 import { copyText } from './clip'
 
 const COMMANDS = [
   { cmd: '/help', desc: 'show available commands' },
+  { cmd: '/purge', desc: 'delete ALL chats — asks for confirmation first' },
   { cmd: '/models', desc: 'list models — /models <name|n> to select, /models pull <name> to download, /models rm <name|n> to delete, /models get [query] to browse' },
   { cmd: '/newchat', desc: 'start a new conversation' },
   { cmd: '/chats', desc: 'list chats — /chats <n|id> to open' },
@@ -21,6 +23,7 @@ const COMMANDS = [
   { cmd: '/settings', desc: 'open settings' },
   { cmd: '/eject', desc: 'shut down the ollama server instantly' },
   { cmd: '/connect', desc: 'start / reconnect the ollama server' },
+  { cmd: '/term', desc: 'your own shell in the side pane (user-only — never the model\'s)' },
   { cmd: '/stats', desc: 'toggle per-reply performance stats' },
   { cmd: '/logsave', desc: 'save this chat log to <workspace>/su1ra-logs/ — /logsave [md|json|txt] (default md, thinking kept as a highlighted quote)' },
   { cmd: '/think', desc: 'thinking ladder — /think off|low|med|high|ultra (this chat, persisted) · bare /think shows all levels' },
@@ -94,6 +97,11 @@ function unwrapRedirect(url) {
   return url
 }
 
+// /build nudge: casual asks that smell like FILE artifacts (games, sites,
+// decks, docs). Compute asks (scipy integral, math) never match — those
+// just work in casual now via the sandboxed tools.
+const NUDGE_RE = /\b(build|make|create|code|write|develop|design|generate)\b[^.?!]{0,60}?\b(game|website|web\s?page|html(?:\s?page)?|webapp|web app|app|application|presentation|slides|slide deck|deck|pptx?|powerpoint|docx?|word doc(?:ument)?|document|pdf|spreadsheet|excel|xlsx|resume|cv|dashboard|landing page)\b/i
+
 export default function App() {
   const [conversations, setConversations] = useState([])
   const [activeId, setActiveId] = useState(null)
@@ -124,6 +132,8 @@ export default function App() {
   const [bgContrast, setBgContrast] = useState(() => readInjectedTheme().bgContrast ?? DEFAULT_CONTRAST)
   const [showStats, setShowStats] = useState(false)
   const [editorOpen, setEditorOpen] = useState(false)
+  const [termOpen, setTermOpen] = useState(false)
+  const [termStartCwd, setTermStartCwd] = useState('')
   const [editorWidth, setEditorWidth] = useState(460)
   const [editorCode, setEditorCode] = useState(STARTER_CODE)
   const [editorName, setEditorName] = useState('scratch.py')
@@ -142,6 +152,17 @@ export default function App() {
   const [sandboxBackend, setSandboxBackend] = useState('auto')
   const [loadout, setLoadout] = useState({ casualModel: '', codeModel: '', casualCtx: 0, codeCtx: 0, casualThink: 'off', codeThink: 'medium' })
   const [engine, setEngine] = useState('auto')
+  // provider = which SERVER su1ra talks to (ollama | openai_compat); the
+  // engine state above stays the ollama DEVICE selector. status.verb_caps
+  // (from /api/status) drives what the console/hub offer for the active one.
+  const [provider, setProvider] = useState('ollama')
+  const [compat, setCompat] = useState({ baseUrl: '', apiKeySet: false, maxTokens: 0 })
+  const [launchProfiles, setLaunchProfiles] = useState([])
+  const [launchMsg, setLaunchMsg] = useState('')
+  const [nudge, setNudge] = useState(null) // {content} — /build suggestion
+  const [purgeArmed, setPurgeArmed] = useState(false) // /purge confirm banner
+  const [titleEditing, setTitleEditing] = useState(false)
+  const [titleDraft, setTitleDraft] = useState('')
   const [engineVulkan, setEngineVulkan] = useState(false)
   const [engineIgpu, setEngineIgpu] = useState(false)
   const [settingsView, setSettingsView] = useState('split')
@@ -478,6 +499,13 @@ export default function App() {
       })
       setSettingsView(settingsRes.settings_view === 'list' ? 'list' : 'split')
       setEngine(['auto', 'cpu', 'gpu'].includes(settingsRes.engine) ? settingsRes.engine : 'auto')
+      setProvider(settingsRes.provider === 'openai_compat' ? 'openai_compat' : 'ollama')
+      setCompat({
+        baseUrl: settingsRes.compat_base_url || 'http://127.0.0.1:8080/v1',
+        apiKeySet: settingsRes.compat_api_key_set === true,
+        maxTokens: settingsRes.compat_max_tokens || 0,
+      })
+      setLaunchProfiles(Array.isArray(settingsRes.launch_profiles) ? settingsRes.launch_profiles : [])
       setEngineVulkan(settingsRes.engine_vulkan === true)
       setEngineIgpu(settingsRes.engine_igpu === true)
       setCasualSysp(settingsRes.default_system_prompt_casual || '')
@@ -670,9 +698,9 @@ export default function App() {
     }
     setCodeArmed(false)
     const conversation = await startModeChat(false, casualModel, newCtx)
-    pushSystem(
-      `${echo}\n\n// casual mode — new chat #${conversation.id} · model ${casualModel || '(unchanged)'} · ctx ${newCtx} · think ${thinkLabel(loadout.casualThink || 'off')} · tools off`,
-    )
+      pushSystem(
+        `${echo}\n\n// casual mode — new chat #${conversation.id} · model ${casualModel || '(unchanged)'} · ctx ${newCtx} · think ${thinkLabel(loadout.casualThink || 'off')} · tools: read+compute (sandboxed)`,
+      )
   }
 
   // Apply a model + context switch to the DESK (picker + new-chat defaults)
@@ -700,7 +728,13 @@ export default function App() {
     const echo = `$ ${raw}`
 
     if (cmd === '/help') {
-      const lines = COMMANDS.map((c) => `${c.cmd.padEnd(12)} ${c.desc}`)
+      const caps = status?.verb_caps
+      const lines = COMMANDS.map((c) => {
+        let desc = c.desc
+        if (caps && !caps.pull && c.cmd === '/models') desc += ' (pull/rm/get: ollama only)'
+        if (caps && !caps.stop && c.cmd === '/eject') desc += ` (ollama only — ${status?.provider || 'this engine'} manages itself)`
+        return `${c.cmd.padEnd(12)} ${desc}`
+      })
       pushSystem(`${echo}\n\n${lines.join('\n')}`)
       return
     }
@@ -717,13 +751,25 @@ export default function App() {
     }
 
     if (cmd === '/models') {
+      const caps = status?.verb_caps
+      const noVerb = (verb, what, hint) => {
+        pushSystem(`${echo}\n\n// ${what} has no equivalent on ${status?.provider || 'this engine'} — ${hint}`)
+      }
       if (arg === 'get' || arg.startsWith('get ')) {
+        if (caps && !caps.library) {
+          noVerb('library', 'the model library', "your server loads its own models — /models to list what's live")
+          return
+        }
         const query = arg.slice(3).trim()
         const url = query ? `https://ollama.com/search?q=${encodeURIComponent(query)}` : 'https://ollama.com/search'
         pushSystem(`${echo}\n\n// browse the ollama model library:\n${url}`)
         return
       }
       if (arg === 'pull' || arg.startsWith('pull ')) {
+        if (caps && !caps.pull) {
+          noVerb('pull', 'model pulling', "load models in your server's own UI, then /models to list them")
+          return
+        }
         const name = arg.slice(4).trim()
         if (!name) {
           if (modelPullRef.current) {
@@ -771,6 +817,10 @@ export default function App() {
         return
       }
       if (arg === 'rm' || arg.startsWith('rm ')) {
+        if (caps && !caps.remove) {
+          noVerb('remove', 'model removal', "remove models in your server's own UI")
+          return
+        }
         const target = arg.slice(2).trim()
         if (!target) {
           pushSystem(`${echo}\n\n// usage: /models rm <name or number> — e.g. /models rm 2`)
@@ -856,6 +906,26 @@ export default function App() {
       return
     }
 
+    if (cmd === '/purge') {
+      // typed confirm goes straight through; bare /purge arms the banner
+      if (arg.trim().toLowerCase() === 'confirm') {
+        const res = await api.clearAllConversations()
+        setConversations([])
+        setActiveId(null)
+        setMessages([])
+        setPurgeArmed(false)
+        pushSystem(`${echo}\n\n// purged — ${res.deleted} conversation${res.deleted === 1 ? '' : 's'} deleted (settings, models and engines untouched)`)
+        return
+      }
+      if (arg.trim() && arg.trim().toLowerCase() !== 'confirm') {
+        pushSystem(`${echo}\n\n// /purge deletes EVERY chat — type /purge and hit the confirm button (or /purge confirm)\n// to delete one chat: /delchat <n> · everything: /delchat all`)
+        return
+      }
+      setPurgeArmed(true)
+      pushSystem(`${echo}\n\n// about to purge ${conversations.length} conversation${conversations.length === 1 ? '' : 's'} — confirm below (or /purge confirm)`)
+      return
+    }
+
     if (cmd === '/delchat') {
       if (arg.trim().toLowerCase() === 'all') {
         const res = await api.clearAllConversations()
@@ -925,6 +995,10 @@ export default function App() {
     if (cmd === '/eject') {
       const before = await api.getStatus()
       const res = await api.ejectServer()
+      if (res.not_supported) {
+        pushSystem(`${echo}\n\n// ${res.error}`)
+        return
+      }
       setStatus(await api.getStatus())
       const line = res.server_ok
         ? '// ollama is still running — it may be managed by a system service'
@@ -938,6 +1012,14 @@ export default function App() {
     if (cmd === '/connect') {
       const res = await api.connectServer()
       setStatus(await api.getStatus())
+      if (res.provider && res.provider !== 'ollama') {
+        // compat provider: /connect = probe + report (no launch profile yet)
+        const line = res.ok
+          ? `// ${res.provider} reachable at ${res.url} (${res.latency_ms ?? '—'} ms)\n// models: ${res.models.length ? res.models.join(', ') : '(none loaded)'}`
+          : `// ${res.provider} at ${res.url}: ${res.error || 'unreachable'}`
+        pushSystem(`${echo}\n\n${line}`)
+        return
+      }
       const line = res.ok
         ? res.started
           ? `// ollama started — connected to ${res.url}\n// new here? pull a model in /settings, then /models <name> to chat`
@@ -1032,6 +1114,16 @@ export default function App() {
       const line = next
         ? '// editor: on — save/run scratch files; the extension picks the interpreter (py, js, sh, ps1, bat, rb, pl, lua)'
         : '// editor: off'
+      pushSystem(`${echo}\n\n${line}`)
+      return
+    }
+
+    if (cmd === '/term') {
+      const next = !termOpen
+      setTermOpen(next)
+      const line = next
+        ? '// term: on — your own shell, your privileges (never accessible to the model). closes with /term or [ close ]'
+        : '// term: off — session closed'
       pushSystem(`${echo}\n\n${line}`)
       return
     }
@@ -1146,7 +1238,7 @@ export default function App() {
         ? `on (${(activeConversation?.system_prompt || '').trim() ? 'per-chat' : mode === 'build' ? 'sysp.txt' : 'casual default'})`
         : 'off'
       pushSystem(
-        `${echo}\n\n// mode: ${mode}\n// model: ${effModel} (casual loadout: ${loadout.casualModel || '—'} · build loadout: ${loadout.codeModel || '—'})\n// ctx: ${effCtx} · think: ${thinkLabel(effThink)} · tools: ${codeArmed ? 'armed' : 'off'} · sysprompt: ${syspLabel} · engine: ${engine}${engine === 'gpu' && engineVulkan ? '+vulkan' : ''}\n// workspace: ${workspace.root || '(unset)'}${workspace.project ? ` · project: ${workspace.project}` : ''}`,
+        `${echo}\n\n// mode: ${mode}\n// model: ${effModel} (casual loadout: ${loadout.casualModel || '—'} · build loadout: ${loadout.codeModel || '—'})\n// ctx: ${effCtx} · think: ${thinkLabel(effThink)} · tools: ${codeArmed ? 'full (files+compute)' : 'read+compute (sandboxed)'} · sysprompt: ${syspLabel} · engine: ${engine}${engine === 'gpu' && engineVulkan ? '+vulkan' : ''}\n// workspace: ${workspace.root || '(unset)'}${workspace.project ? ` · project: ${workspace.project}` : ''}`,
       )
       return
     }
@@ -1228,10 +1320,17 @@ export default function App() {
       return
     }
     const outgoing = attachEditorRun(trimmed)
-    // Tools are strictly code-mode. The old ```python auto-arm is gone:
-    // casual promises "tools off" and means it.
+    // Tools: casual now arms the read+compute tier (read_document,
+    // request_resources, sandboxed run_python/run_shell — no workspace
+    // writes); build arms everything. The backend picks the tier from
+    // code_mode; the sandbox stays the safety boundary either way.
     const arm = opts.forceArmed === true || codeArmed
     const codeMode = opts.forceArmed === true || codeArmed
+    // /build nudge (casual only): artifact-y asks get a one-line hint with a
+    // switch button — the message still goes out normally, never blocked.
+    if (!codeMode && NUDGE_RE.test(outgoing)) {
+      setNudge({ content: outgoing })
+    }
     if (!selectedModel) return
     // think: explicit per-chat /think wins; otherwise the mode's loadout
     // default (build = loadout_code_think, med by default; casual = off)
@@ -1267,7 +1366,7 @@ export default function App() {
           conversation_id: convId,
           content: outgoing,
           model: selectedModel,
-          tools: arm,
+          tools: true,
           think,
           code_mode: codeMode,
           attachment_ids: attachmentIds,
@@ -1771,7 +1870,63 @@ export default function App() {
     window.addEventListener('mouseup', onUp)
   }
 
-  async function saveSettings({ ollamaUrl, systemPrompt, systemPromptScope, temperature, contextLength, accent: newAccent, sandboxTools: sandboxPref, sandboxBackend: sandboxBackendPref, loadoutCasualModel, loadoutCodeModel, loadoutCasualCtx, loadoutCodeCtx, loadoutCasualThink, loadoutCodeThink, bgBrightness: newBrightness, bgContrast: newContrast, engine: newEngine, engineVulkan: vulkanPref, engineIgpu: igpuPref, workspaceRoot, activeProject }) {
+  // GUI-start a local server (launch profiles): launch -> auto-save its URL
+  // as the compat base_url -> switch provider -> refresh status + models.
+  // One click in the empty state; settings offers the pickers/editor.
+  async function launchServer(profile, opts = {}) {
+    setLaunchMsg('// starting ' + (profile === 'llamacpp' ? 'llama-server' : profile) + ' — loading the model can take a minute...')
+    try {
+      const res = await api.launchProvider({ profile, ...opts })
+      if (!res.ok) {
+        setLaunchMsg(`// ${res.error || 'launch failed'}`)
+        return res
+      }
+      // URL is saved server-side on spawn — probe only grades readiness
+      if (res.health?.ok) {
+        setLaunchMsg(`// ${res.profile === 'llamacpp' ? 'llama-server' : res.profile} up at ${res.url}${res.gguf ? ' — ' + res.gguf.split('/').pop() : ''}${res.adopted ? ' (already running — connected)' : ''}`)
+      } else {
+        setLaunchMsg(`// ${res.note || 'started but not answering yet'} at ${res.url}`)
+      }
+      await saveSettings({ provider: 'openai_compat', compatBaseUrl: res.url })
+      return res
+    } catch (err) {
+      setLaunchMsg(`// launch failed: ${err.message}`)
+      return { ok: false, error: err.message }
+    }
+  }
+
+  // settings panel launched a server: save its url + refresh (no re-launch).
+  // The backend saves compat_base_url on spawn; this refreshes the UI state.
+  async function onCompatLaunched(res) {
+    if (res?.ok) {
+      await saveSettings({ provider: 'openai_compat', compatBaseUrl: res.url })
+    }
+  }
+
+  // nudge: switch to build mode AND re-send the same ask there
+  async function acceptNudge() {
+    if (!nudge) return
+    const content = nudge.content
+    setNudge(null)
+    const buildModel = loadout.codeModel || selectedModel
+    setCodeArmed(true)
+    if (buildModel) setSelectedModel(buildModel)
+    const conversation = await startModeChat(true, buildModel, loadout.codeCtx || chatDefaultsRef.current.context_length)
+    pushSystem('// switched to build mode — re-sending your ask there')
+    await send(content, { convId: conversation.id, forceArmed: true })
+  }
+
+  // click-to-rename the top-left chat title (same store path as /rename —
+  // titled_manually blocks auto-title overwriting it)
+  async function saveTitleEdit() {
+    setTitleEditing(false)
+    const name = titleDraft.trim()
+    if (!activeId || !name || name === (activeConversation?.title || '')) return
+    const updated = await api.updateConversation(activeId, { title: name.slice(0, 80) })
+    if (updated) setConversations((prev) => prev.map((c) => (c.id === activeId ? updated : c)))
+  }
+
+  async function saveSettings({ ollamaUrl, systemPrompt, systemPromptScope, temperature, contextLength, accent: newAccent, sandboxTools: sandboxPref, sandboxBackend: sandboxBackendPref, loadoutCasualModel, loadoutCodeModel, loadoutCasualCtx, loadoutCodeCtx, loadoutCasualThink, loadoutCodeThink, bgBrightness: newBrightness, bgContrast: newContrast, engine: newEngine, engineVulkan: vulkanPref, engineIgpu: igpuPref, workspaceRoot, activeProject, provider: newProvider, compatBaseUrl: newCompatUrl, compatApiKey: newCompatKey, compatMaxTokens: newCompatMax, launchProfiles: launchProfilesPref }) {
     // Autosaved on every change (no Save button) — stay open, skip invalid
     // mid-typing values instead of failing the whole patch.
     const url = (ollamaUrl || '').trim()
@@ -1808,12 +1963,29 @@ export default function App() {
       ...(igpuPref === undefined ? {} : { engine_igpu: igpuPref }),
       ...(workspaceRoot === undefined ? {} : { workspace_root: workspaceRoot }),
       ...(activeProject === undefined ? {} : { active_project: activeProject }),
+      ...(newProvider === undefined ? {} : { provider: newProvider }),
+      ...(newCompatUrl === undefined || !newCompatUrl ? {} : { compat_base_url: newCompatUrl }),
+      // write-only: sent ONLY when the user typed one; empty = keep stored
+      ...(newCompatKey ? { compat_api_key: newCompatKey } : {}),
+      ...(newCompatMax === undefined || Number.isNaN(newCompatMax) ? {} : { compat_max_tokens: newCompatMax }),
+      ...(launchProfilesPref === undefined ? {} : { launch_profiles: launchProfilesPref }),
     })
     if (workspaceRoot !== undefined || activeProject !== undefined) {
       const s = await api.getSettings()
       setWorkspace({ root: s.workspace_root || '', project: s.active_project || '' })
     }
     if (newEngine !== undefined) setEngine(newEngine)
+    if (newProvider !== undefined) {
+      setProvider(newProvider)
+      // the active engine changed: status (verb_caps, ok) and the model list
+      // are a different server's now — refresh both immediately
+      api.getStatus().then(setStatus).catch(() => {})
+      api.getModels().then((r) => setModels(r.models)).catch(() => {})
+    }
+    if (newCompatUrl !== undefined && newCompatUrl) setCompat((c) => ({ ...c, baseUrl: newCompatUrl }))
+    if (newCompatKey) setCompat((c) => ({ ...c, apiKeySet: true }))
+    if (newCompatMax !== undefined && !Number.isNaN(newCompatMax)) setCompat((c) => ({ ...c, maxTokens: newCompatMax }))
+    if (launchProfilesPref !== undefined) setLaunchProfiles(launchProfilesPref)
     if (vulkanPref !== undefined) setEngineVulkan(vulkanPref)
     if (igpuPref !== undefined) setEngineIgpu(igpuPref)
     if (sandboxBackendPref !== undefined) setSandboxBackend(sandboxBackendPref)
@@ -1855,6 +2027,24 @@ export default function App() {
   const currentModel = activeConversation?.model || selectedModel
   // header shows the effective think: per-chat /think wins, else the mode's loadout default
   const currentThink = activeConversation?.think ?? (codeArmed ? (loadout.codeThink || 'medium') : (loadout.casualThink || 'off'))
+  const lastStats = [...messages].reverse().find((m) => m.role === 'assistant' && m.stats && typeof m.stats.prompt_tokens === 'number')?.stats
+  const ctxWindow = activeConversation?.context_length > 0 ? activeConversation.context_length : (lastStats?.num_ctx || 0)
+  const ctxUsed = lastStats ? lastStats.prompt_tokens + (lastStats.eval_count || 0) : 0
+  const ctxCompact = (n) => (n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(n))
+  let ctxGauge = null
+  if (!lastStats) {
+    if (ctxWindow > 0) ctxGauge = { pct: 0, text: '▱▱▱▱▱▱▱▱▱▱ 0%', title: `0 / ${ctxWindow.toLocaleString()} tokens — no turns yet` }
+  } else if (!(ctxWindow > 0)) {
+    ctxGauge = { pct: 0, text: `${ctxCompact(ctxUsed)} tok`, title: `${ctxUsed.toLocaleString()} tokens — context window unknown` }
+  } else {
+    const pct = Math.min(100, Math.round((ctxUsed / ctxWindow) * 100))
+    const filled = Math.max(0, Math.min(10, Math.round(pct / 10)))
+    ctxGauge = {
+      pct,
+      text: `${'▰'.repeat(filled)}${'▱'.repeat(10 - filled)} ${pct}%`,
+      title: `${ctxUsed.toLocaleString()} / ${ctxWindow.toLocaleString()} tokens (prompt ${lastStats.prompt_tokens.toLocaleString()} + reply ${(lastStats.eval_count || 0).toLocaleString()}) — last turn`,
+    }
+  }
 
   async function changeSettingsView(view) {
     setSettingsView(view)
@@ -1892,13 +2082,77 @@ export default function App() {
           </div>
           <div className="chat-meta">
             <span className="hash">#</span>
-            {activeConversation?.title || 'no chat'}
+            {titleEditing ? (
+              <input
+                autoFocus
+                className="title-edit"
+                value={titleDraft}
+                onChange={(e) => setTitleDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') saveTitleEdit()
+                  if (e.key === 'Escape') setTitleEditing(false)
+                }}
+                onBlur={saveTitleEdit}
+                style={{ width: Math.max(12, titleDraft.length + 2) + 'ch' }}
+              />
+            ) : (
+              <span
+                className="title-editable"
+                title="click to rename (blocks auto-title)"
+                onClick={() => {
+                  if (!activeId) return
+                  setTitleDraft(activeConversation?.title || '')
+                  setTitleEditing(true)
+                }}
+              >{activeConversation?.title || 'no chat'}{activeId ? ' ✎' : ''}</span>
+            )}
             <span className="meta-model"> · {codeArmed ? 'build' : 'casual'} · model: {currentModel || 'none'} · think: {thinkLabel(currentThink)}</span>
+            {ctxGauge && (
+              <span className={`meta-ctx${ctxGauge.pct >= 90 ? ' hot' : ctxGauge.pct >= 75 ? ' warm' : ''}`} title={ctxGauge.title}> · ctx: {ctxGauge.text}</span>
+            )}
           </div>
         </header>
-        <ChatView messages={messages} status={status} streaming={streaming} showStats={showStats} onLoadToIde={loadToIde} onRunCode={runInIde} onDownloadArtifact={downloadArtifact} onOpenArtifact={openArtifact} onOllamaReady={refreshStatus} onResendFrom={resendFrom} />
+        <ChatView messages={messages} status={status} streaming={streaming} showStats={showStats} onLoadToIde={loadToIde} onRunCode={runInIde} onDownloadArtifact={downloadArtifact} onOpenArtifact={openArtifact} onOllamaReady={refreshStatus} onResendFrom={resendFrom} onLaunchServer={launchServer} launchMsg={launchMsg} onOpenSettings={() => setSettingsOpen(true)} />
+        {(nudge || purgeArmed) && (
+          <div className="nudge-bar" role="status">
+            {nudge && (
+              <div className="nudge-row">
+                <span className="prompt-note">this looks like a build task — build mode writes real files (game, site, deck, doc)</span>
+                <button className="btn-accent" onClick={acceptNudge}>[ switch to /build &amp; resend ]</button>
+                <button className="btn-ghost" onClick={() => setNudge(null)}>[ keep casual ]</button>
+              </div>
+            )}
+            {purgeArmed && (
+              <div className="nudge-row">
+                <span className="prompt-note">delete ALL chats? this cannot be undone</span>
+                <button
+                  className="btn-accent"
+                  onClick={async () => {
+                    setPurgeArmed(false)
+                    const res = await api.clearAllConversations()
+                    setConversations([])
+                    setActiveId(null)
+                    setMessages([])
+                    pushSystem(`// purged — ${res.deleted} conversation${res.deleted === 1 ? '' : 's'} deleted (settings, models and engines untouched)`)
+                  }}
+                >[ yes, delete everything ]</button>
+                <button className="btn-ghost" onClick={() => setPurgeArmed(false)}>[ keep ]</button>
+              </div>
+            )}
+          </div>
+        )}
         <Composer commands={COMMANDS} disabled={!currentModel} streaming={streaming} onSend={send} onStop={stop} codeArmed={codeArmed} vision={visionModel} attachments={pendingAttachments} onAddFiles={addFiles} onRemoveAttachment={removeAttachment} pendingRequest={pendingRequest} cartCount={cart.length} onFindResource={findResource} onSendCart={sendCart} onSkipCart={skipCart} />
       </main>
+      {termOpen && (
+        <>
+          <div className="ide-resize" onPointerDown={startResize} />
+          <TermPane
+            width={editorWidth}
+            startCwd={termStartCwd}
+            onClose={() => setTermOpen(false)}
+          />
+        </>
+      )}
       {editorOpen && (
         <>
           <div className="ide-resize" onPointerDown={startResize} />
@@ -1968,6 +2222,12 @@ export default function App() {
             engine={engine}
             engineVulkan={engineVulkan}
             engineIgpu={engineIgpu}
+            provider={provider}
+            compatBaseUrl={compat.baseUrl}
+            compatApiKeySet={compat.apiKeySet}
+            compatMaxTokens={compat.maxTokens}
+            launchProfiles={launchProfiles}
+            onLaunched={onCompatLaunched}
             onServerChanged={refreshStatus}
             accent={accent}
             sandboxTools={sandboxTools}
@@ -1984,6 +2244,7 @@ export default function App() {
       {modelHubOpen && (
         <ModelHub
           models={models}
+          canPull={!status || !status.verb_caps || status.verb_caps.pull !== false}
           onModelsChanged={() => api.getModels().then((r) => setModels(r.models))}
           onClose={() => setModelHubOpen(false)}
         />

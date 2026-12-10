@@ -37,7 +37,7 @@ async def fake_supports_tools(model):
     return True
 
 
-async def fake_stream_chat(model, messages, system_prompt="", temperature=0.7, num_ctx=0, tools=None, think=None):
+async def fake_stream_chat(model, messages, system_prompt="", temperature=0.7, num_ctx=0, tools=None, think=None, max_tokens=0):
     calls["n"] += 1
     rnd = calls["n"]
     roles = [m["role"] for m in messages]

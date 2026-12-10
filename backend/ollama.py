@@ -325,6 +325,21 @@ async def model_context_length(model):
     return ctx
 
 
+async def loaded_context_length(model):
+    base = base_url()
+    try:
+        async with httpx.AsyncClient(timeout=2.0) as client:
+            resp = await client.get(f"{base}/api/ps")
+            resp.raise_for_status()
+            for m in resp.json().get("models") or []:
+                if m.get("name") == model or m.get("model") == model:
+                    value = m.get("context_length")
+                    return value if isinstance(value, int) else 0
+    except Exception:
+        return 0
+    return 0
+
+
 async def unload_model(model):
     """Drop a loaded model from the server (free its memory).
 
@@ -499,7 +514,7 @@ def friendly_load_error(text):
     return None
 
 
-def chat_payload(model, messages, system_prompt="", temperature=0.7, num_ctx=0, tools=None, think=None, keep_alive="30m"):
+def chat_payload(model, messages, system_prompt="", temperature=0.7, num_ctx=0, tools=None, think=None, keep_alive="30m", max_tokens=0):
     """The /api/chat request body for stream_chat — factored out pure so the
     harness can assert on it (keep_alive, think mapping, num_ctx)."""
     payload_messages = (
@@ -508,6 +523,8 @@ def chat_payload(model, messages, system_prompt="", temperature=0.7, num_ctx=0, 
     options = {"temperature": temperature}
     if num_ctx and num_ctx > 0:
         options["num_ctx"] = num_ctx
+    if max_tokens and max_tokens > 0:
+        options["num_predict"] = int(max_tokens)
     payload = {
         "model": model,
         "messages": payload_messages,
@@ -526,9 +543,9 @@ def chat_payload(model, messages, system_prompt="", temperature=0.7, num_ctx=0, 
     return payload
 
 
-async def stream_chat(model, messages, system_prompt="", temperature=0.7, num_ctx=0, tools=None, think=None):
+async def stream_chat(model, messages, system_prompt="", temperature=0.7, num_ctx=0, tools=None, think=None, max_tokens=0):
     base = base_url()
-    payload = chat_payload(model, messages, system_prompt, temperature, num_ctx, tools, think)
+    payload = chat_payload(model, messages, system_prompt, temperature, num_ctx, tools, think, max_tokens=max_tokens)
     t0 = time.perf_counter()
     ttft = None
     t_first_content = None
@@ -595,9 +612,11 @@ async def stream_chat(model, messages, system_prompt="", temperature=0.7, num_ct
                         eval_count = obj.get("eval_count") or 0
                         eval_dur = obj.get("eval_duration") or 0
                         output_span = now - t_first_content if t_first_content else 0
+                        ctx_window = num_ctx if num_ctx and num_ctx > 0 else await loaded_context_length(model)
                         stats = {
                             "model": model,
                             "prompt_tokens": prompt_count,
+                            "num_ctx": ctx_window,
                             "prompt_tps": round(prompt_count / (prompt_dur / 1e9), 1) if prompt_count and prompt_dur else None,
                             "ttft": round(ttft, 2) if ttft is not None else None,
                             "think_tokens": think_tokens,

@@ -68,7 +68,7 @@ const SINGLES = [
   ['mistral:7b', '7.2B · 4.4 GB', 'fast, efficient all-rounder'],
 ]
 
-export default function ModelHub({ models, onModelsChanged, onClose }) {
+export default function ModelHub({ models, onModelsChanged, onClose, canPull = true }) {
   const [pullName, setPullName] = useState('')
   const [pull, setPull] = useState(null)
   const [confirmRm, setConfirmRm] = useState(null)
@@ -153,13 +153,14 @@ export default function ModelHub({ models, onModelsChanged, onClose }) {
   }
 
   function rmButton(tag) {
+    if (!canPull) return null // removal is engine-managed
     return (
       <button
         className="btn-ghost"
         disabled={rmBusy !== null}
         onClick={() => removeModel(tag)}
       >
-        {rmBusy === tag ? '[ … ]' : confirmRm === tag ? '[ sure? ]' : '[ rm ]'}
+        {rmBusy === tag ? '[ ... ]' : confirmRm === tag ? '[ sure? ]' : '[ rm ]'}
       </button>
     )
   }
@@ -199,7 +200,7 @@ export default function ModelHub({ models, onModelsChanged, onClose }) {
             <span className="hub-specs">[ installed ]</span>
             {rmButton(fullTag)}
           </span>
-        ) : (
+        ) : canPull ? (
           <button
             className="btn-ghost"
             disabled={pullActive && pull.name !== fullTag}
@@ -207,6 +208,8 @@ export default function ModelHub({ models, onModelsChanged, onClose }) {
           >
             [ pull ]
           </button>
+        ) : (
+          <span className="hub-specs">[ served by engine ]</span>
         )}
       </div>
     )
@@ -217,6 +220,7 @@ export default function ModelHub({ models, onModelsChanged, onClose }) {
       <div className="modal modal-wide" onClick={(e) => e.stopPropagation()}>
         <h2>model hub</h2>
         {disk > 0 && <p className="hub-disk">// {(disk / 1073741824).toFixed(1)} GB free where models are stored</p>}
+        {canPull ? (
         <div className="pull-section">
           <div className="pull-row">
             <input
@@ -251,6 +255,9 @@ export default function ModelHub({ models, onModelsChanged, onClose }) {
             </div>
           )}
         </div>
+        ) : (
+          <p className="hub-disk">// read-only — the active engine serves its own models; nothing to pull or delete here</p>
+        )}
         {rmErr && <p className="pull-err">// delete failed: {rmErr}</p>}
         <div className="hub-list">
           {SINGLES.map(([tag, specs]) => (
@@ -268,7 +275,7 @@ export default function ModelHub({ models, onModelsChanged, onClose }) {
                   <span className="hub-specs">[ installed ]</span>
                   {rmButton(tag)}
                 </span>
-              ) : (
+              ) : canPull ? (
                 <button
                   className="btn-ghost"
                   disabled={pullActive}
@@ -276,6 +283,8 @@ export default function ModelHub({ models, onModelsChanged, onClose }) {
                 >
                   [ pull ]
                 </button>
+              ) : (
+                <span className="hub-specs">[ served by engine ]</span>
               )}
             </div>
           ))}

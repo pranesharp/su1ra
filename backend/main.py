@@ -21,9 +21,12 @@ import httpx
 
 import documents
 import doc_builders
+import ptyrunner
 import gpumon
 import ollama
 import ollama_setup
+import launch_profiles
+from engines import registry as engine_registry
 import pptx_builder
 import puller
 import runner
@@ -288,6 +291,20 @@ TOOLS = [
                     "code": {"type": "string", "description": "The Python code to execute"}
                 },
                 "required": ["code"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "run_shell",
+            "description": "Execute a short bash script and return its stdout/stderr. Runs in the same sandbox as run_python: no access to the user's files or project (use ws_* tools for those). Use for system/CLI work and text utilities (date, curl-free inspection, awk/grep); for Python libraries (numpy, scipy) prefer run_python. Non-interactive; print what you need.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "script": {"type": "string", "description": "The bash script to execute"}
+                },
+                "required": ["script"],
             },
         },
     },
@@ -796,6 +813,13 @@ def finalize_tool_call(entry):
 
 
 _TOOL_NAMES = frozenset(t["function"]["name"] for t in TOOLS)
+
+# Tool tiers: WHAT the model may touch, split from the mode flag.
+#   everywhere — read/compute: chat-scoped reads + sandboxed execution
+#                (bwrap/WSL: no user files, no workspace). Safe in casual.
+#   build      — act: workspace writes + artifact builders. Build mode only.
+_EVERYWHERE = frozenset({"read_document", "request_resources", "run_python", "run_shell"})
+EVERYWHERE_TOOLS = [t for t in TOOLS if t["function"]["name"] in _EVERYWHERE]
 # Literal special tokens models leak into content when they break their own
 # tool-call template (observed: Qwen3.8 emitting "<|tool_call|>call:read_document[doc:1]").
 _SPECIAL_TOKEN_RE = re.compile(r"<\|/?tool_(?:call|response)\|?>|</?tool_call>", re.I)
@@ -979,6 +1003,11 @@ class SettingsUpdate(BaseModel):
     engine: str | None = None
     engine_vulkan: bool | None = None
     engine_igpu: bool | None = None
+    provider: str | None = None
+    compat_base_url: str | None = None
+    compat_api_key: str | None = None
+    compat_max_tokens: int | None = None
+    launch_profiles: list | None = None
     workspace_root: str | None = None
     active_project: str | None = None
 
@@ -995,12 +1024,31 @@ class RunInput(BaseModel):
 
 @app.get("/api/status")
 async def status():
-    return await ollama.server_status()
+    engine = engine_registry.get_engine()
+    if engine.name == "ollama":
+        base = await ollama.server_status()
+        base["provider"] = engine.name
+        base["verb_caps"] = engine.verb_caps()
+        return base
+    health = await engine.health()
+    return {"ok": health["ok"], "version": None, "url": engine.base_url,
+            "provider": engine.name, "verb_caps": engine.verb_caps(),
+            "launch": {
+                "available": bool(launch_profiles.find_llama_server() or launch_profiles.find_lms() or launch_profiles.custom_profiles()),
+                "running": launch_profiles.spawned_names(),
+            }}
 
 
 @app.get("/api/models")
 async def models():
-    return {"models": await ollama.list_models()}
+    engine = engine_registry.get_engine()
+    infos = await engine.list_models()
+    return {
+        "models": [
+            {"name": m["id"], "size": m.get("size"), "details": m.get("details") or {}}
+            for m in infos
+        ]
+    }
 
 
 ALLOWED_IMAGE_MIME = {
@@ -1031,10 +1079,8 @@ INLINE_DOC_CHARS = 8000
 @app.get("/api/model/caps")
 async def model_caps(model: str):
     """Capabilities the UI gates features on (vision -> show the [+] button)."""
-    return {
-        "tools": await ollama.model_supports_tools(model),
-        "vision": await ollama.model_supports_vision(model),
-    }
+    caps = await engine_registry.get_engine().capabilities(model)
+    return {"tools": bool(caps.get("tools")), "vision": bool(caps.get("vision"))}
 
 
 @app.post("/api/client-log")
@@ -1133,9 +1179,32 @@ def _clean_llm_title(raw):
     return " ".join(text.split())[:60]
 
 
+async def one_shot_text(model, messages, temperature=0.3, max_tokens=32):
+    """One-shot completion through the ACTIVE engine — provider-agnostic
+    (the raw /api/chat calls here used to hardwire Ollama). Answer-only:
+    thinking deltas arrive pre-wrapped in <think> markers, so the wrapper is
+    stripped (last close wins; unclosed think = empty -> caller fallback).
+    Raises on engine errors so callers run their own fallbacks."""
+    engine = engine_registry.get_engine()
+    parts = []
+    async for chunk in engine.stream_chat(model, messages, "", temperature, 0,
+                                          tools=None, think=False, max_tokens=max_tokens):
+        if "error" in chunk:
+            raise RuntimeError(chunk["error"])
+        if "delta" in chunk:
+            parts.append(chunk["delta"])
+    text = "".join(parts)
+    if "</think>" in text:
+        text = text.rsplit("</think>", 1)[1]
+    text = text.strip()
+    if not text:
+        raise RuntimeError("empty response")
+    return text
+
+
 async def generate_chat_title(model, user_text, assistant_text):
-    """One-shot LLM title for a chat's first exchange (non-streaming
-    /api/chat, think off, tiny cap). Returns a cleaned title or None —
+    """One-shot LLM title for a chat's first exchange (non-streaming,
+    think off, tiny cap). Returns a cleaned title or None —
     NEVER raises; the caller falls back to derive_title on None."""
     prompt = (
         "Write a short title (2-6 words) for this conversation exchange. "
@@ -1144,21 +1213,11 @@ async def generate_chat_title(model, user_text, assistant_text):
         f"USER: {user_text[:600]}\n\nASSISTANT: {assistant_text[:600]}"
     )
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=5.0)) as client:
-            resp = await client.post(
-                f"{ollama.base_url()}/api/chat",
-                json={
-                    "model": model,
-                    "messages": [{"role": "user", "content": prompt}],
-                    "stream": False,
-                    "think": False,
-                    "options": {"temperature": 0.3, "num_predict": 32},
-                },
-            )
-        resp.raise_for_status()
+        content = await one_shot_text(
+            model, [{"role": "user", "content": prompt}], temperature=0.3, max_tokens=32
+        )
     except Exception:
         return None
-    content = ((resp.json().get("message") or {}).get("content")) or ""
     cleaned = _clean_llm_title(content)
     return cleaned or None
 
@@ -1198,31 +1257,22 @@ async def auto_title_conversation(conversation_id: int):
 
 async def summarize_page_text(model, title, text):
     """One-shot ~600-word summary via the conversation's own model
-    (non-streaming /api/chat). Raises on any failure — the caller falls back
+    (through the active engine). Raises on any failure — the caller falls back
     to the raw text."""
-    async with httpx.AsyncClient(timeout=httpx.Timeout(300.0, connect=5.0)) as client:
-        resp = await client.post(
-            f"{ollama.base_url()}/api/chat",
-            json={
-                "model": model,
-                "messages": [
-                    {
-                        "role": "system",
-                        "content": "Summarize the document faithfully. Keep exact names, "
-                        "signatures, parameter lists, flags and code snippets verbatim. "
-                        "Stay under 600 words.",
-                    },
-                    {"role": "user", "content": f"{title}\n\n{text[:SUMMARIZE_INPUT_CHARS]}"},
-                ],
-                "stream": False,
-                "options": {"temperature": 0.2},
+    return await one_shot_text(
+        model,
+        [
+            {
+                "role": "system",
+                "content": "Summarize the document faithfully. Keep exact names, "
+                "signatures, parameter lists, flags and code snippets verbatim. "
+                "Stay under 600 words.",
             },
-        )
-    resp.raise_for_status()
-    content = ((resp.json().get("message") or {}).get("content")) or ""
-    if not content.strip():
-        raise RuntimeError("empty summary")
-    return content.strip()
+            {"role": "user", "content": f"{title}\n\n{text[:SUMMARIZE_INPUT_CHARS]}"},
+        ],
+        temperature=0.2,
+        max_tokens=0,
+    )
 
 
 @app.post("/api/context/cart/send")
@@ -1626,12 +1676,82 @@ async def get_attachment_file(attachment_id: int):
 
 @app.get("/api/model/ctx")
 async def model_ctx(model: str):
-    return {"context_length": await ollama.model_context_length(model)}
+    caps = await engine_registry.get_engine().capabilities(model)
+    return {"context_length": caps.get("max_context") or 0}
 
 
 @app.get("/api/disk")
 async def disk():
+    engine = engine_registry.get_engine()
+    if not engine.verb_caps().get("pull"):
+        return {"free": None}  # model storage is the user server's business
     return {"free": await ollama.disk_free()}
+
+
+class ProviderTestRequest(BaseModel):
+    base_url: str = ""
+    api_key: str = ""
+
+
+@app.post("/api/provider/test")
+async def provider_test(body: ProviderTestRequest):
+    """Diagnostic behind [ test connection ] (and /connect under compat):
+    probe + list models. body overrides the saved settings so the user can
+    test BEFORE saving. The key is used, never echoed back."""
+    if body.base_url.strip():
+        engine = engine_registry.get_engine(provider="openai_compat", base_url=body.base_url, api_key=body.api_key)
+    else:
+        engine = engine_registry.get_engine()
+    health = await engine.health()
+    out = dict(health)
+    out["provider"] = engine.name
+    out["url"] = engine.base_url
+    return out
+
+
+@app.get("/api/provider/launch/options")
+async def provider_launch_options():
+    """What the GUI can start right now: detected binaries, GGUFs, saved
+    custom profiles, and what su1ra itself has running."""
+    return launch_profiles.options()
+
+
+class LaunchRequest(BaseModel):
+    profile: str  # llamacpp | lmstudio | <custom profile name>
+    gguf: str = ""
+    ctx: int = 8192
+    port: int = 0
+    command: str = ""  # one-off custom command (not saved)
+    cwd: str = ""
+    name: str = ""
+
+
+@app.post("/api/provider/launch")
+async def provider_launch(body: LaunchRequest):
+    """GUI-start a local server. On ok, also auto-fill compat_base_url when
+    the active provider is openai_compat, so the click just works."""
+    res = await asyncio.to_thread(
+        launch_profiles.launch,
+        body.profile, gguf=body.gguf or None, ctx=body.ctx,
+        port=body.port or None, name=body.name or None,
+        command=body.command or None, cwd=body.cwd or None,
+    )
+    if res.get("ok"):
+        # save the URL unconditionally: su1ra picked the port, it is known
+        # even while the model is still loading. The probe result only
+        # grades readiness — gating the save on it forced the user to type
+        # the URL by hand whenever the load outlasted the probe.
+        engine = engine_registry.get_engine()
+        if engine.name == "openai_compat":
+            store.set_setting("compat_base_url", res["url"])
+        if not res.get("health", {}).get("ok"):
+            res["note"] = "server is starting (model load can take a minute) — /connect re-probes, or just wait a moment"
+    return res
+
+
+@app.post("/api/provider/launch/stop")
+async def provider_launch_stop():
+    return {"ok": True, "stopped": launch_profiles.stop_all()}
 
 
 @app.get("/api/ollama/state")
@@ -1716,6 +1836,14 @@ async def pull_model(body: PullRequest):
     name = body.model.strip()
     if not name:
         raise HTTPException(422, "model name required")
+    engine = engine_registry.get_engine()
+    if not engine.verb_caps().get("pull"):
+        async def unsupported_stream():
+            yield json.dumps({"error": (
+                f"model pulling has no equivalent on {engine.name} — "
+                "load models in your server's own UI, then /models to list them"
+            )}) + "\n"
+        return StreamingResponse(unsupported_stream(), media_type="application/x-ndjson")
 
     async def event_stream():
         queue: asyncio.Queue = asyncio.Queue()
@@ -1764,6 +1892,10 @@ async def unload_model(body: PullRequest):
     name = body.model.strip()
     if not name:
         raise HTTPException(422, "model name required")
+    engine = engine_registry.get_engine()
+    if not engine.verb_caps().get("unload"):
+        return {"ok": False, "not_supported": True,
+                "error": f"model unloading has no equivalent on {engine.name} — it manages its own memory"}
     return {"ok": True, "unloaded": await ollama.unload_model(name)}
 
 
@@ -1772,6 +1904,9 @@ async def delete_model(name: str):
     name = name.strip()
     if not name:
         raise HTTPException(422, "model name required")
+    engine = engine_registry.get_engine()
+    if not engine.verb_caps().get("remove"):
+        raise HTTPException(400, f"model removal has no equivalent on {engine.name} — remove models in your server's own UI")
     try:
         async with httpx.AsyncClient(timeout=30.0) as client:
             resp = await client.request("DELETE", f"{ollama.base_url()}/api/delete", json={"model": name})
@@ -1811,6 +1946,12 @@ async def get_settings():
         "engine": store.get_setting("engine") or "auto",
         "engine_vulkan": store.get_setting("engine_vulkan") == "1",
         "engine_igpu": store.get_setting("engine_igpu") == "1",
+        "provider": store.get_setting("provider") or "ollama",
+        "compat_base_url": store.get_setting("compat_base_url") or "http://127.0.0.1:8080/v1",
+        # the key itself never leaves the store — only whether one is set
+        "compat_api_key_set": bool(store.get_setting("compat_api_key")),
+        "compat_max_tokens": int(store.get_setting("compat_max_tokens") or 0),
+        "launch_profiles": launch_profiles.custom_profiles(),
         "workspace_root": str(workspace.root()),
         "active_project": workspace.active_project(),
     }
@@ -1842,6 +1983,11 @@ async def update_settings(body: SettingsUpdate):
         and body.engine is None
         and body.engine_vulkan is None
         and body.engine_igpu is None
+        and body.provider is None
+        and body.compat_base_url is None
+        and body.compat_api_key is None
+        and body.compat_max_tokens is None
+        and body.launch_profiles is None
         and body.workspace_root is None
         and body.active_project is None
     ):
@@ -1897,6 +2043,38 @@ async def update_settings(body: SettingsUpdate):
         if v not in ("auto", "cpu", "gpu"):
             raise HTTPException(422, "engine must be auto, cpu, or gpu")
         store.set_setting("engine", v)
+    # NOTE on names: `provider` picks the SERVER (ollama | openai_compat);
+    # `engine` above picks the DEVICE for the Ollama server (auto|cpu|gpu).
+    if body.provider is not None:
+        v = body.provider.strip().lower()
+        if v not in ("ollama", "openai_compat"):
+            raise HTTPException(422, "provider must be ollama or openai_compat")
+        store.set_setting("provider", v)
+    if body.compat_base_url is not None:
+        v = body.compat_base_url.strip()
+        if v and not v.lower().startswith(("http://", "https://")):
+            raise HTTPException(422, "compat_base_url must be an http(s) URL")
+        store.set_setting("compat_base_url", v)
+    if body.compat_api_key is not None:
+        # stored locally, never echoed back (GET returns compat_api_key_set)
+        store.set_setting("compat_api_key", body.compat_api_key.strip())
+    if body.compat_max_tokens is not None:
+        store.set_setting("compat_max_tokens", str(max(0, int(body.compat_max_tokens))))
+    if body.launch_profiles is not None:
+        # custom launch profiles: [{name, command, cwd?, url?}] — the GUI's
+        # "start my server" buttons. Names unique; command required.
+        seen = set()
+        clean = []
+        for p in body.launch_profiles:
+            if not isinstance(p, dict) or not (p.get("name") or "").strip() or not (p.get("command") or "").strip():
+                raise HTTPException(422, "launch_profiles need a name and a command")
+            nm = p["name"].strip()
+            if nm in seen:
+                raise HTTPException(422, f"duplicate profile name: {nm}")
+            seen.add(nm)
+            clean.append({"name": nm, "command": p["command"].strip(),
+                          "cwd": (p.get("cwd") or "").strip(), "url": (p.get("url") or "").strip()})
+        store.set_setting("launch_profiles", json.dumps(clean))
     if body.engine_vulkan is not None:
         store.set_setting("engine_vulkan", "1" if body.engine_vulkan else "0")
     if body.engine_igpu is not None:
@@ -1987,6 +2165,16 @@ async def system_prompt_open(body: SystemPromptOpen):
 
 @app.post("/api/eject")
 async def eject():
+    engine = engine_registry.get_engine()
+    if engine.name != "ollama":
+        # compat provider: stop servers SU1RA launched (launch profiles);
+        # anything the user runs themselves stays untouched, as always
+        stopped = launch_profiles.stop_all()
+        if stopped:
+            return {"ok": True, "stopped": stopped,
+                    "error": f"stopped: {', '.join(stopped)}"}
+        return {"ok": False, "not_supported": True,
+                "error": f"nothing to stop — the {engine.name} server at {engine.base_url} is user-managed (start/stop it in its own terminal)"}
     # taskkill targets the launcher, but orphaned llama-server.exe workers
     # (parent already gone) survive it — kill them by name too, or memory
     # stays occupied after eject.
@@ -2013,6 +2201,20 @@ async def eject():
 
 @app.post("/api/connect")
 async def connect():
+    engine = engine_registry.get_engine()
+    if engine.name != "ollama":
+        # no launch profile (phase 2): /connect = probe + report
+        health = await engine.health()
+        return {
+            "ok": health["ok"],
+            "started": False,
+            "url": engine.base_url,
+            "provider": engine.name,
+            "models": health.get("models") or [],
+            "error": health.get("error"),
+            "latency_ms": health.get("latency_ms"),
+            "auth_ok": health.get("auth_ok", True),
+        }
     return await ollama.ensure_running()
 
 
@@ -2027,10 +2229,18 @@ async def create_conversation(body: ConversationCreate):
         think = store.normalize_think(body.think)
     except ValueError as exc:
         raise HTTPException(422, str(exc))
-    return store.create_conversation(
+    conv = store.create_conversation(
         body.title, body.model, body.system_prompt, body.temperature, body.context_length, think,
         code_mode=body.code_mode,
     )
+    # Birth-pin the chat to the engine that produced it (like code_mode):
+    # reopening it later lands on the same server even if the global setting
+    # moved. Ollama chats stay unpinned (NULL = follow the global default).
+    engine = engine_registry.get_engine()
+    if engine.name != "ollama":
+        store.update_conversation(conv["id"], provider=engine.name, provider_base_url=engine.base_url)
+        conv = store.get_conversation(conv["id"])
+    return conv
 
 
 @app.get("/api/conversations/{conversation_id}")
@@ -2126,6 +2336,9 @@ async def chat(body: ChatRequest):
     model = body.model or conversation["model"]
     if not model:
         raise HTTPException(422, "No model selected")
+    # Which server produces this chat: the chat's own provider when stamped,
+    # else the global setting (existing chats follow the global — unchanged).
+    engine = engine_registry.engine_for_conversation(conversation)
 
     # Resolve picked attachments first. Images are base64'd for Ollama and
     # labelled [image N]; documents are labelled [doc N] and either inlined
@@ -2188,7 +2401,12 @@ async def chat(body: ChatRequest):
         history[-1]["images"] = image_b64
     # Tools are strictly code-mode: casual never offers them, no matter what
     # the client asked for. (The old ```python auto-arm is gone on purpose.)
-    tools = TOOLS if body.tools and body.code_mode and await ollama.model_supports_tools(model) else None
+    tools = None
+    if body.tools and (await engine.capabilities(model)).get("tools"):
+        # tiers: casual arms read+compute (sandboxed, no workspace access);
+        # build arms everything. The mode flag is product intent, the
+        # sandbox is the safety boundary — not the other way round.
+        tools = TOOLS if body.code_mode else EVERYWHERE_TOOLS
     think = body.think if body.think is not None else conversation.get("think")
     if os.environ.get("SU1RA_DEBUG") == "1":
         # The think-leak diagnostic: what did the request resolve to, and can
@@ -2197,10 +2415,11 @@ async def chat(body: ChatRequest):
         # the content channel (no request-level lever exists).
         think_off = think is False or str(think).strip().lower() in ("off", "false", "0")
         try:
-            supported = await ollama.model_supports_think(model)
+            # Ollama-only diagnostic (template inspection); meaningless on /v1 servers
+            supported = await ollama.model_supports_think(model) if engine.name == "ollama" else None
         except Exception:
             supported = None
-        line = f"[su1ra:chat] model={model} think={think!r} (body={body.think!r} conv={conversation.get('think')!r}) code_mode={body.code_mode} think-toggle-supported={supported}"
+        line = f"[su1ra:chat] provider={engine.name} model={model} think={think!r} (body={body.think!r} conv={conversation.get('think')!r}) code_mode={body.code_mode} think-toggle-supported={supported}"
         if think_off and supported is False:
             line += " — model CANNOT honor think:off; reasoning may still appear"
         print(line, flush=True)
@@ -2215,6 +2434,21 @@ async def chat(body: ChatRequest):
         sys_prompt = per_chat or (store.get_setting("default_system_prompt") or "")
     else:
         sys_prompt = per_chat or (store.get_setting("default_system_prompt_casual") or "")
+        if tools:
+            # casual tool guidance: compute in the sandbox, never guess
+            # numbers; deliverables still belong to build mode
+            sys_prompt = (
+                sys_prompt + "\n\n" if sys_prompt.strip() else ""
+            ) + (
+                "[tools: you have run_python and run_shell (sandboxed — no access to the "
+                "user's files or project) and read_document for attached docs. For ANY "
+                "number you would otherwise compute in your head (math, statistics, unit "
+                "conversions, date arithmetic, library availability), RUN IT and report "
+                "the printed result — estimated digits are a failure. If the user asks "
+                "for a FILE artifact (game, website, presentation, document, anything "
+                "saved to disk), tell them in one short line to switch to build mode — "
+                "file tools are not available here.]"
+            )
     # Live project listing for the request tail — bound in BOTH modes (the
     # tail injection below must never hit an unbound name in casual).
     ws_tail = ""
@@ -2367,7 +2601,7 @@ async def chat(body: ChatRequest):
                 saved = True
 
             try:
-                async for chunk in ollama.stream_chat(
+                async for chunk in engine.stream_chat(
                     model,
                     working,
                     sys_prompt,
@@ -2411,6 +2645,7 @@ async def chat(body: ChatRequest):
                 if not isinstance(arguments, dict):
                     arguments = {}
                 code = str(arguments.get("code") or "") if name == "run_python" else ""
+                script = str(arguments.get("script") or arguments.get("code") or "") if name == "run_shell" else ""
                 ws_path = str(arguments.get("path") or "")
                 # Defaults first: no dispatch branch may leave these unbound
                 # (a missing assignment used to raise UnboundLocalError after
@@ -2419,10 +2654,33 @@ async def chat(body: ChatRequest):
                 result = None
                 result_text = f"[internal error: tool '{name}' produced no result — tell the user and continue]"
                 yield json.dumps({"tool_start": {"name": name}}) + "\n"
-                if name == "run_python":
+                # TIER GATE first: a leaky/rogue model calling a tool the mode
+                # did not arm gets a refusal, not execution (casual = read/
+                # compute; ws_* + builders are build-mode only).
+                armed = {t["function"]["name"] for t in (tools or [])}
+                if name not in armed:
+                    result = None
+                    result_text = (
+                        f"[{name} is not available in this mode (casual = read/compute only). "
+                        "If the task needs workspace files or saved artifacts, tell the user "
+                        "in one short line to switch to build mode]"
+                    )
+                elif name == "run_python":
                     try:
                         result = await runner.run_python(
                             code,
+                            sandboxed=store.get_setting("sandbox_tools") != "0",
+                            cwd=str(workspace.project_dir()),
+                            backend=store.get_setting("sandbox_backend") or "auto",
+                        )
+                        result_text = tool_result_text(result)
+                    except Exception as exc:
+                        result = None
+                        result_text = f"[execution error: {exc}]"
+                elif name == "run_shell":
+                    try:
+                        result = await runner.run_shell(
+                            script,
                             sandboxed=store.get_setting("sandbox_tools") != "0",
                             cwd=str(workspace.project_dir()),
                             backend=store.get_setting("sandbox_backend") or "auto",
@@ -2542,7 +2800,7 @@ async def chat(body: ChatRequest):
                         result_text = format_resource_request(items)
                 else:
                     result = None
-                    result_text = f"Unknown tool: {name}. Available: run_python, ws_ls, ws_read, ws_write, ws_edit, ws_mkdir, ws_cd, build_pptx, build_xlsx, build_docx, build_pdf, read_document, request_resources."
+                    result_text = f"Unknown tool: {name}. Available: run_python, run_shell, ws_ls, ws_read, ws_write, ws_edit, ws_mkdir, ws_cd, build_pptx, build_xlsx, build_docx, build_pdf, read_document, request_resources."
                 row = store.add_message(body.conversation_id, "tool", result_text)
                 working.append({"role": "tool", "content": result_text})
                 yield json.dumps(
@@ -2554,6 +2812,7 @@ async def chat(body: ChatRequest):
                             "output": result_text,
                             "id": row["id"],
                             "exit": result["exit"] if result else None,
+                            "sandbox": (result or {}).get("sandbox") if name in ("run_python", "run_shell") else None,
                             "replaces_text": consumed,
                         }
                     }
@@ -2765,6 +3024,111 @@ async def run_input(body: RunInput):
 class EditorFileBody(BaseModel):
     code: str
     filename: str = "scratch.py"
+
+
+# ---- /term: user's own shell in the right pane (USER-ONLY, by design) ----
+# A real PTY reusing the IDE runner's machinery. This terminal is NEVER a
+# model tool: no ws_* bridge, no tool-result path, nothing the model can
+# enqueue or read. Model-written code stays sandboxed; full-privilege
+# commands are typed by the human, keeping approval human-in-the-loop.
+TERM_SESSION = {}  # single session: { 'sess': PtySession }
+TERM_SHELL = (os.environ.get("SHELL") or "/bin/bash")
+
+
+class TermOpen(BaseModel):
+    cwd: str = ""
+    cols: int = 80
+    rows: int = 24
+
+
+class TermInput(BaseModel):
+    text: str  # raw keystrokes (may include \x03 etc), written verbatim
+    cols: int = 0
+    rows: int = 0
+
+
+@app.post("/api/term/open")
+async def term_open(body: TermOpen):
+    old = TERM_SESSION.pop("sess", None)
+    if old is not None:
+        old.close()  # one session per pane: a re-open replaces it
+    cwd = body.cwd.strip()
+    if not cwd:
+        # active project dir (build mode) -> workspace root -> $HOME
+        try:
+            cwd = str(workspace.project_dir())
+        except Exception:
+            try:
+                cwd = str(workspace.root())
+            except Exception:
+                cwd = str(Path.home())
+    try:
+        resolved = Path(cwd).resolve()
+        if not resolved.is_dir():
+            raise HTTPException(422, f"not a directory: {cwd}")
+        cwd = str(resolved)
+    except HTTPException:
+        raise
+    except Exception:
+        cwd = str(Path.home())
+    sess = ptyrunner.PtySession([TERM_SHELL, "--login"], cwd, {"TERM_PROGRAM": "su1ra"})
+    try:
+        sess.start()
+    except Exception as exc:
+        raise HTTPException(502, f"cannot start shell: {exc}")
+
+    async def generator():
+        try:
+            yield json.dumps({"term": True, "cwd": cwd, "shell": TERM_SHELL}) + "\n"
+            idle = 0.0
+            while True:
+                chunk = await asyncio.to_thread(sess.read, 0.25)
+                if chunk:
+                    idle = 0.0
+                    yield json.dumps({"o": base64.b64encode(chunk).decode("ascii")}) + "\n"
+                    continue
+                if chunk == b"" or not sess.alive():
+                    break
+                idle += 0.25
+                if idle >= 20 * 60:  # idle heartbeat keeps proxies honest
+                    idle = 0.0
+                    yield json.dumps({"hb": True}) + "\n"
+        except asyncio.CancelledError:
+            pass
+        finally:
+            TERM_SESSION.pop("sess", None)
+            sess.close()
+            yield json.dumps({"exit": sess.poll() if sess.poll() is not None else -1}) + "\n"
+
+    TERM_SESSION["sess"] = sess
+    return StreamingResponse(generator(), media_type="application/x-ndjson")
+
+
+@app.post("/api/term/input")
+async def term_input(body: TermInput):
+    sess = TERM_SESSION.get("sess")
+    if sess is None:
+        raise HTTPException(404, "no terminal session")
+    if body.cols > 0 and body.rows > 0:
+        try:
+            import fcntl
+            import struct
+            import termios
+            fcntl.ioctl(sess.master_fd, termios.TIOCSWINSZ,
+                        struct.pack("HHHH", body.rows, body.cols, 0, 0))
+        except Exception:
+            pass
+    if body.text and not sess.write(body.text):
+        raise HTTPException(409, "terminal closed")
+    return {"ok": True}
+
+
+@app.post("/api/term/close")
+async def term_close():
+    sess = TERM_SESSION.pop("sess", None)
+    if sess is not None:
+        sess.close()
+    return {"ok": True}
 
 
 # --- editor scratch root -----------------------------------------------------
