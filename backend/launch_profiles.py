@@ -1,0 +1,342 @@
+"""Launch profiles: GUI buttons that START local inference servers.
+
+Presets su1ra knows how to launch, plus user-saved custom profiles:
+  llamacpp  - find llama-server on PATH / common build dirs, launch with a
+              picked GGUF (-c ctx --port port). Context is FIXED at launch
+              for llama.cpp — that is why the picker exists.
+  lmstudio  - run `lms server start` (their official CLI). Fire-and-forget:
+              the LM Studio app owns the process, su1ra only probes.
+  custom    - the user's own start command (Strata, tqLLM, anything), saved
+              in settings and turned into a button.
+
+Spawned processes live in the same discipline as ollama.py's spawned server:
+tracked, killed on window close (atexit), stoppable via /eject. Servers the
+user started themselves are never touched.
+
+Launches probe the port afterwards and return the health result — the UI
+then saves the URL as compat_base_url and lists models.
+"""
+
+import atexit
+import glob
+import json
+import os
+import socket
+import subprocess
+import time
+from pathlib import Path
+
+import httpx
+
+import ollama  # reuse _assign_kill_on_close (Windows Job) + DATA_DIR via store
+import store
+
+# dirs where llama.cpp's llama-server commonly sits (in addition to PATH)
+_LLAMACPP_DIRS = [
+    str(Path.home() / "llama.cpp" / "build" / "bin"),
+    str(Path.home() / "llama.cpp"),
+    str(Path.home() / ".local" / "bin"),
+    "/usr/bin",
+    "/usr/local/bin",
+]
+# where GGUF models are usually kept (first existing dir is scanned)
+_GGUF_DIRS = [
+    str(Path.home() / ".cache" / "llama.cpp"),
+    str(Path.home() / "models"),
+    str(Path.home() / ".models"),
+    str(Path.home() / "Downloads"),
+]
+_spawned = {}  # profile name -> Popen (llamacpp + custom; lms is not ours)
+
+
+def _free_port(start):
+    port = start
+    for _ in range(20):
+        with socket.socket() as s:
+            try:
+                s.bind(("127.0.0.1", port))
+                return port
+            except OSError:
+                port += 1
+    return start
+
+
+def find_llama_server():
+    p = __import__("shutil").which("llama-server")
+    if p:
+        return p
+    for d in _LLAMACPP_DIRS:
+        p = Path(d) / "llama-server"
+        if p.is_file() and os.access(p, os.X_OK):
+            return str(p)
+    return None
+
+
+def find_ggufs():
+    out = []
+    seen = set()
+    for d in _GGUF_DIRS:
+        for p in glob.glob(os.path.join(d, "**", "*.gguf"), recursive=True):
+            if p not in seen:
+                seen.add(p)
+                out.append(p)
+    return sorted(out)[:20]
+
+
+def find_lms():
+    return __import__("shutil").which("lms")
+
+
+def custom_profiles():
+    raw = store.get_setting("launch_profiles") or "[]"
+    try:
+        profiles = json.loads(raw)
+        return profiles if isinstance(profiles, list) else []
+    except json.JSONDecodeError:
+        return []
+
+
+def save_custom_profiles(profiles):
+    store.set_setting("launch_profiles", json.dumps(profiles))
+
+
+def has_spawned():
+    return any(p.poll() is None for p in _spawned.values())
+
+
+def spawned_names():
+    return [n for n, p in _spawned.items() if p.poll() is None]
+
+
+def options():
+    """What the GUI can offer right now — capability data, never provider names."""
+    lm = find_lms() is not None
+    return {
+        "llamacpp": {"binary": find_llama_server(), "ggufs": find_ggufs()},
+        "lmstudio": lm,
+        "custom": custom_profiles(),
+        "running": spawned_names(),
+    }
+
+
+def _log_path(name):
+    log_dir = store.DATA_DIR / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    return log_dir / f"launch-{name}.log"
+
+
+def _pid_path(name):
+    return store.DATA_DIR / f"launch-{name}.pid"
+
+
+def _cmdline(pid):
+    try:
+        return Path(f"/proc/{pid}/cmdline").read_bytes().decode(errors="replace")
+    except Exception:
+        return ""
+
+
+def _pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _write_pid(name, proc):
+    _pid_path(name).write_text(str(proc.pid))
+
+
+def _reclaim_stale(name, match="llama-server"):
+    """Kill a server left over from a PREVIOUS app session (hard kill skips
+    atexit). Only processes recorded in our own pidfile are touched — never
+    anything the user started themselves. Returns True if one was reclaimed."""
+    try:
+        pid = int(_pid_path(name).read_text().strip())
+    except Exception:
+        return False
+    if not _pid_alive(pid):
+        _pid_path(name).unlink(missing_ok=True)
+        return False
+    if match not in _cmdline(pid):
+        return False  # pid recycled to something else — leave it alone
+    try:
+        os.kill(pid, 15)
+        for _ in range(20):
+            if not _pid_alive(pid):
+                break
+            time.sleep(0.25)
+        else:
+            os.kill(pid, 9)
+    except OSError:
+        pass
+    _pid_path(name).unlink(missing_ok=True)
+    return True
+
+
+def _read_pid(name):
+    try:
+        return int(_pid_path(name).read_text().strip())
+    except Exception:
+        return None
+
+
+def _spawn(name, cmd, cwd=None):
+    logf = open(_log_path(name), "ab")
+    logf.write(f"\n--- launch {time.strftime('%Y-%m-%d %H:%M:%S')}: {' '.join(cmd)}\n".encode())
+    logf.flush()
+    proc = subprocess.Popen(cmd, cwd=cwd, stdout=logf, stderr=subprocess.STDOUT,
+                            stdin=subprocess.DEVNULL)
+    _spawned[name] = proc
+    _write_pid(name, proc)
+    ollama._assign_kill_on_close(proc)
+    return proc
+
+
+def _probe(url, timeout_s=20, first_contact_s=10):
+    """Wait for /v1/models to answer; returns the compat health dict.
+
+    Two windows: ~first_contact_s for the process to bind its port (a
+    ConnectError before that is normal, keep waiting), then up to
+    timeout_s total for ok — llama-server answers HTTP 503 while it
+    loads the GGUF (can take a minute+ cold), so reachable-but-5xx
+    means 'loading', keep waiting. Only auth errors end early (waiting
+    cannot fix a bad key)."""
+    from engines.openai_compat import OpenAICompat
+    eng = OpenAICompat(url)
+    deadline = time.time() + timeout_s
+    contact_deadline = time.time() + first_contact_s
+    health = {}
+    while time.time() < deadline:
+        health = _run(eng.health())
+        if health.get("ok"):
+            return health
+        if health.get("auth_ok") is False:
+            return health  # a bad key will not fix itself
+        if not health.get("reachable", False) and time.time() > contact_deadline:
+            return health  # nothing listening and the contact window is gone
+        time.sleep(1.0)
+    return health or {"ok": False, "error": f"nothing answered at {url} within {timeout_s}s"}
+
+
+def _run(coro):
+    # own loop: launch() runs in a worker thread (blocking waits) — the
+    # uvicorn loop must not be touched from inside it
+    return __import__("asyncio").run(coro)
+
+
+def launch(profile, gguf=None, ctx=8192, port=None, name=None, command=None, cwd=None):
+    """Start a server; returns {ok, url, health, log, profile}. Never raises."""
+    try:
+        if profile == "llamacpp":
+            binary = find_llama_server()
+            if not binary:
+                return {"ok": False, "error": "llama-server not found — install llama.cpp or add it to PATH"}
+            # a past session may have left a server behind (hard kill skips
+            # exit cleanup): reclaim OUR pidfile'd one so the port comes back
+            _reclaim_stale("llamacpp")
+            if _spawned.get("llamacpp") and _spawned["llamacpp"].poll() is None:
+                return {"ok": False, "error": "llama-server is already running (su1ra started it) — /eject first"}
+            if not gguf:
+                gguf = store.get_setting("launch_llamacpp_gguf") or None
+            if not gguf or not os.path.isfile(gguf):
+                ggufs = find_ggufs()
+                if not ggufs:
+                    return {"ok": False, "error": "no .gguf model found — pick one in /settings (scanned: ~/models, ~/Downloads, ~/.cache/llama.cpp)"}
+                gguf = ggufs[0]
+            port = _free_port(port or 8080)
+            # if something ALREADY answers on that port, adopt it — a second
+            # spawn would just fight it (and drift the port)
+            adopted = _run(_probe(url=f"http://127.0.0.1:{port}/v1", timeout_s=2, first_contact_s=0))
+            if adopted.get("ok"):
+                return {"ok": True, "url": f"http://127.0.0.1:{port}/v1", "profile": "llamacpp",
+                        "adopted": True, "log": str(_log_path("llamacpp")), "health": adopted,
+                        "note": f"llama-server already running — connected at http://127.0.0.1:{port}/v1"}
+            cmd = [binary, "-m", gguf, "-c", str(int(ctx or 8192)), "--port", str(port)]
+            store.set_setting("launch_llamacpp_gguf", gguf)  # one-click reuses what worked
+            proc = _spawn("llamacpp", cmd)
+            url = f"http://127.0.0.1:{port}/v1"
+            # model load can easily outlast the probe — the URL is KNOWN
+            # (we picked the port), so the probe only grades the wait,
+            # never gates saving/using it
+            return {"ok": True, "url": url, "profile": "llamacpp",
+                    "pid": proc.pid, "log": str(_log_path("llamacpp")),
+                    "gguf": gguf,
+                    "health": _probe(url, timeout_s=120)}
+        if profile == "lmstudio":
+            if not find_lms():
+                return {"ok": False, "error": "lms CLI not found — install LM Studio and its lms CLI, load a model in its UI"}
+            res = subprocess.run(["lms", "server", "start"], capture_output=True, text=True, timeout=30)
+            url = "http://127.0.0.1:1234/v1"
+            return {"ok": res.returncode == 0, "url": url, "profile": "lmstudio",
+                    "log": (res.stderr or res.stdout or "")[:300],
+                    "health": _probe(url)}
+        # custom saved profile (or a one-off launch with inline command)
+        key = name or profile
+        profiles = {p["name"]: p for p in custom_profiles()}
+        prof = profiles.get(key)
+        command = command or (prof or {}).get("command")
+        cwd = cwd or (prof or {}).get("cwd") or None
+        if not command:
+            return {"ok": False, "error": f"unknown profile '{profile}' — save a command in /settings first"}
+        if _spawned.get(key) and _spawned[key].poll() is None:
+            return {"ok": False, "error": f"profile '{key}' is already running — /eject first"}
+        url_hint = (prof or {}).get("url") or ""
+        port = _free_port(port or _port_of(url_hint) or 8080)
+        cmd = _shsplit(command.replace("{port}", str(port))) if "{port}" in command else _shsplit(command)
+        proc = _spawn(key, cmd, cwd=cwd)
+        url = url_hint.replace("{port}", str(port)) or f"http://127.0.0.1:{port}/v1"
+        return {"ok": True, "url": url, "profile": key,
+                "pid": proc.pid, "log": str(_log_path(key)),
+                "health": _probe(url, timeout_s=45)}
+    except Exception as exc:
+        return {"ok": False, "error": f"{exc.__class__.__name__}: {exc}"}
+
+
+def _port_of(url):
+    try:
+        from urllib.parse import urlparse
+        port = urlparse(url if "://" in url else f"http://{url}").port
+        return port
+    except Exception:
+        return None
+
+
+def _shsplit(command):
+    import shlex
+    try:
+        return shlex.split(command)
+    except ValueError:
+        return command.split()
+
+
+def stop_all():
+    """Stop every launch-profile server su1ra started. Never touches
+    user-started servers. Returns the names actually stopped."""
+    stopped = []
+    for name, proc in list(_spawned.items()):
+        if proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=5)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+            ollama._reap_children(proc.pid)
+            stopped.append(name)
+        _spawned.pop(name, None)
+        _pid_path(name).unlink(missing_ok=True)
+    return stopped
+
+
+def _stop_quiet():
+    try:
+        stop_all()
+    except Exception:
+        pass
+
+
+atexit.register(_stop_quiet)

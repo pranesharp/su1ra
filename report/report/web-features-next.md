@@ -1,5 +1,11 @@
 # Web-feature handoff — 2026-10-16 (RESOLVED, closed 2026-10-16 later session)
 
+> **2026-12-10 status update:** this batch is long since shipped and committed.
+> The app has since moved to multi-engine (v0.3.3): any OpenAI-compatible
+> server + Ollama native, GUI launch profiles, /term, casual tool tiers. The
+> active handoff is now the **2026-12-10 section of `report/AGENTS.md`** and
+> the session-log entry of the same date. This file is historical reading.
+
 **State: the whole A/B/C batch is implemented.** A (ImageGrab capture) and the B
 frontend hardening are built into the fresh dist; B's root cause is proven with a
 live reproduction; C re-verified backend-side. What remains is USER

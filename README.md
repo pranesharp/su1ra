@@ -1,7 +1,7 @@
-# Su1ra (सूत्र) — v0.3.2
+# Su1ra (सूत्र) — v0.3.3
 
 THE BEST harness for your LOCAL AI agentic work - simple UI for simple setup and simple work right away.
-A local, cli style app for [Ollama][Backend] (: https://ollama.com) models. Removing the hassle of setting up agentic and tool calls externally for Ollama.
+A local, cli-style app for **any local inference server** — llama.cpp, Ollama, LM Studio, Strata, anything that speaks OpenAI's `/v1` — with first-class Ollama support. Removing the hassle of setting up agentic tool calls externally.
 Everything runs on your machine, your models, your data, no cloud, no accounts.
 
 I'd appreciate feedback on my page : https://vault-pranesh.pages.dev/
@@ -11,43 +11,60 @@ I'd appreciate feedback on my page : https://vault-pranesh.pages.dev/
 
 
 ```
-React + Vite frontend  →  FastAPI backend (:8000)  →  your Ollama server
-   (dark console UI)        (also serves the UI)        (localhost:11434)
+React + Vite frontend  →  FastAPI backend (:8000)  →  engine layer
+   (dark console UI)        (also serves the UI)          ├─ any OpenAI-compatible server (/v1)
+                                                          │   llama.cpp · LM Studio · vLLM · Strata · …
+                                                          ├─ Ollama native (:11434)
+                                                          └─ GUI launch profiles — start servers from the app
                                     ↓
                   SQLite at ~/.local/share/su1ra/ (%APPDATA%\su1ra on Windows)
 ```
 
+## Multi-engine (new in v0.3.3)
+
+Su1ra is no longer Ollama-only. Pick an inference engine in `/settings`:
+
+- **OpenAI-compatible** — point Su1ra at any server exposing `/v1` (llama.cpp's `llama-server`, LM Studio, vLLM, SGLang, Strata/PolyStrata, Ollama's own `/v1`…). Model list, capability probe, streaming, stats and error handling all come from one adapter. What each server doesn't offer, Su1ra says so honestly instead of failing weirdly.
+- **Ollama native** — full support as before (native stats, think levels, `keep_alive`, pull/rm, auto-spawn with GPU env switches).
+- **Start servers from the GUI** — one-click launch profiles: Su1ra finds `llama-server`, scans `~/models` / `~/Downloads` / `~/.cache/llama.cpp` for GGUFs, picks a free port, waits out the model load, and connects. LM Studio via `lms`, plus **custom profiles** — type any start command once (`./strata serve --port {port}`) and it becomes a button. `/eject` stops what *Su1ra* started, never your own servers.
+- **Per-chat engine pinning** — a chat remembers which server it was born on; switching engines never breaks old chats.
+- **`/term`** — your own shell in the side pane (PTY, xterm): tail server logs, restart llama-server with new flags, anything. User-only by design — the model never drives your terminal; its own shell access goes through the same sandbox as `run_python` (`run_shell`).
+- **Casual mode reads and computes** — casual arms the read/compute tier: `read_document` (attached PDFs/docs), sandboxed `run_python` and `run_shell`. Numbers get *run*, not hallucinated. Workspace writes and artifact builders stay build-mode-only — that boundary is the sandbox, not a switch.
+
 ## Features
 
 - **Streaming chat** with markdown, LaTeX math (KaTeX), and collapsible `// thinking` blocks
-- **True tool-calling** — tool-capable models execute Python through a real subprocess and read the output; works proactively (the model decides when to run code)
+- **True tool-calling** — tool-capable models execute Python and bash through a sandboxed subprocess and read the output; works proactively (the model decides when to run code)
 - **Agentic file workspace (build mode)** — give the model a project folder and it reads, writes, and edits files in place instead of pasting rewrites into chat. Scoped to one workspace root no matter what (set it in `/settings`, build section); the model can create but never delete. HTML artifacts preview live from disk as it works.
 - **Built-in Python IDE** — real PTY-backed terminal: ANSI colors, progress bars, interactive `input()`, Ctrl-C; auto-opens when the model presents Python code
 - **Chat ↔ IDE bridge** — run code from chat with one click, attach IDE runs back into the conversation
 - **Modes** — pick the right weight for the job:
-  - `casual` (default): quick chat + small throwaway pages (auto-preview + download on the right). No system prompt, no tools, fast.
-  - `/build`: the design system prompt, file + Python tools, workspace projects — decks, docs, sheets, SVGs, apps. For anything you'll revise.
-  - `/build <message>`: one-shot — full build-mode brains for a single message, then back to casual. Use it when a quick page should still look designed.
+  - `casual` (default): quick chat, document reads, sandboxed computation. No system prompt beyond a short tool-guidance note.
+  - `/build`: the design system prompt, file + Python + bash tools, workspace projects — decks, docs, sheets, SVGs, apps. For anything you'll revise. Casual asks that look like artifacts get a one-click `[ switch to /build ]` nudge.
+  - `/build <message>`: one-shot — full build-mode brains for a single message, then back to casual.
 - **Command console** — the only navigation surface; tab-complete everything:
 
   | Command | What it does |
   |---|---|
-  | `/help` | list all commands |
-  | `/models` | list models; `/models <name|n>` to select, `/models pull <name>` to download, `/models rm <name|n>` to delete |
+  | `/help` | list all commands (annotated by engine — what the active engine can't do, it says so) |
+  | `/models` | list models; `/models <name\|n>` to select, `/models pull <name>` / `rm` (Ollama; other engines: their own UI) |
   | `/newchat` | start a new conversation |
-  | `/chats` | list chats; `/chats <n|id>` to open |
-  | `/delchat` | delete a chat |
+  | `/chats` | list chats; `/chats <n\|id>` to open |
+  | `/purge` | delete ALL chats — with a click-to-confirm |
+  | `/delchat` | delete a chat (`/delchat all` = same as purge) |
   | `/clear` | clear the current chat (messages only, keeps the chat + settings) |
-  | `/build` | toggle build mode (build loadout model/ctx, tools on); `/build <msg>` arms one message |
-  | `/casual` | switch to casual mode (everyday model, tools off) |
-  | `/modes` | show mode, model, ctx, think, tools, workspace |
+  | `/rename` | rename this chat (also: click the title top-left) |
+  | `/build` | toggle build mode; `/build <msg>` arms one message |
+  | `/casual` | switch to casual mode (read/compute tools, sandboxed) |
+  | `/modes` | show mode, model, ctx, think, tools, engine, workspace |
   | `/mkdir` | new project folder in the workspace — `/mkdir <name>` |
   | `/cd` | switch active project — `/cd <name>`, bare `/cd` shows root + project |
   | `/settings` | open the settings modal |
   | `/stats` | toggle per-reply performance stats |
   | `/think` | thinking — `/think`, `/think on\|off\|auto` (this chat, persisted) |
-  | `/eject` | shut down the Ollama server |
-  | `/connect` | start / reconnect Ollama |
+  | `/term` | your own shell in the side pane (user-only, never the model's) |
+  | `/eject` | stop servers Su1ra started (Ollama it spawned, GUI-launched llama-servers) |
+  | `/connect` | start/reconnect Ollama; on other engines: probe + list what's reachable |
   | `/ide` | toggle the Python IDE pane |
   | `/web` | toggle the Browser Pane |
   
@@ -63,28 +80,24 @@ React + Vite frontend  →  FastAPI backend (:8000)  →  your Ollama server
 
 ## Requirements
 
-- [Ollama](https://ollama.com/download) installed (the app detects or starts it for you — or use the in-app `[ install ollama ]` button, ~1.5 GB download)
-- Your pulled models live in `~/.ollama` and survive reinstalls — if the app can't reach the server, check `/connect` before re-pulling anything
-- At least one tool-capable model, e.g.:
-  ```
-  #On the bottom of settings section (when typed /settings into the text box) you can easily access models without terminal, but if you still want other models you can use this format :
-  ollama pull deepseek-coder:6.7b
-  
-  #Later I'll also implement a way to import a custom model from huggingface - maybe you'd want a "uncensored" kinda model. Till then I guess you can follow tutorials, its pretty simple.
-  ```
+- **An inference server** — any one of:
+  - **llama.cpp** (`llama-server`) — Su1ra can start it for you from the GUI; bring a GGUF
+  - **Ollama** — the app detects or starts it for you (or the in-app `[ install ollama ]` button); pull models from its registry
+  - **LM Studio, vLLM, SGLang, Strata…** — anything OpenAI-compatible; set the URL in `/settings`, or save a custom launch profile and start it from the GUI
+- At least one tool-capable model for agentic work. Rule of thumb: GGUF via llama.cpp, registry pulls via Ollama, or whatever your server exposes.
 *MoE(s) USUALLY work well locally.*
 *The least taxing for the best output for MY device (running on an arrow lake no dgpu) was on gemma4 : e4b and e2b And qwen3.5 4b*
 *If you can afford it, I'm pretty sure Qwen 3.8 would work the best*  
 
 *For a lower spec device I'd suggest you use a separate general tool call and chat model like gemma4 : e4b / e2b, and for coding specifically you could use qwen 3.5 4b (gemma4 can do weaker levels of codes as well, if its a simple code or so, and maybe you could build ON to the same code with qwen.) For lower end hardware, I suggest you turn off thinking for gemma and KEEP THINKING ON FOR QWEN.*
 
-### WSL (Windows only — sandboxed build-mode runs)
+### Sandboxed execution (Linux + Windows)
 
-Build-mode Python runs inside a real sandbox: **bubblewrap** on Linux, and on Windows **WSL + bubblewrap** (a locked-down Linux distro — no network, no access to the rest of your drives, file access only inside your project folder). This is what keeps model-written code from touching your machine.
+Model-written code (`run_python`, `run_shell`) runs inside a real sandbox: **bubblewrap** on Linux, and on Windows **WSL + bubblewrap** (a locked-down Linux distro — no network, no access to the rest of your drives, file access only inside the scratch dir). This is what keeps model-written code from touching your machine — in casual mode too, since casual arms compute.
 
-You need WSL **only if**: you're on Windows **and** you use build mode's Python/file tools. Casual chat never needs it.
+You need WSL **only if**: you're on Windows. Casual chat and build mode both use the sandbox for tools.
 
-You'll know it's missing: the first sandboxed tool run in build mode prints an `unavailable` note with the exact install command right in the chat, and `/settings` has a **Sandbox backend** picker (auto / WSL / off).
+You'll know it's missing: the first sandboxed tool run prints an `unavailable` note with the exact install command right in the chat, and `/settings` has a **Sandbox backend** picker (auto / WSL / off).
 
 One-time setup (~5 min):
 
@@ -100,13 +113,13 @@ wsl -d archlinux -u root -e sh -c "pacman -Syu --needed --noconfirm python bubbl
 #    (any other distro: just install "python3" + "bubblewrap" with its package manager)
 ```
 
-That's it — Su1ra detects the distro automatically. Without WSL, build-mode code still runs but **unsandboxed** (the tool result tells you, loudly). Keep the default `auto` backend: it uses WSL when available and only falls back when it isn't.
+That's it — Su1ra detects the distro automatically. Without WSL, tool code still runs but **unsandboxed** (the tool result tells you, loudly). Keep the default `auto` backend: it uses WSL when available and only falls back when it isn't.
 
 ## Install
 
 ### Windows [ NEW RELEASE ]
 
-Download `Su1ra-setup-x64.exe` from releases and run it. The installer fetches the Ollama server (CLI) + (Su1ra GUI)
+Download `Su1ra-setup-x64.exe` from releases and run it. Pick an engine in `/settings` — llama.cpp + a GGUF, or Ollama (fetched by the installer), or point at a running server.
 
 ### Linux (Working well on arch for me)
 
@@ -117,7 +130,7 @@ git clone https://github.com/pranesharp/su1ra.git && cd su1ra
 python -m venv .venv
 .venv/bin/pip install -r backend/requirements.txt
 cd frontend && yarn && yarn build && cd ..
-.venv/bin/python desktop.py
+./launcher-linux.sh        # or: .venv/bin/python desktop.py
 ```
 
 Requires GTK + WebKitGTK (present on most desktop distros).
@@ -133,7 +146,11 @@ cd frontend && yarn && yarn build && cd ..
 
 ## Building the packages
 
-Linux users run from source or the sh script(above), so the only packaged installer artifact is the Windows installer.
+Linux users run from source or the sh script(above). Packaged installers:
+
+```bash
+packaging/build-linux.sh          # PyInstaller bundle + tar.gz
+```
 
 Windows (run on a Windows machine in the activated venv as well as wsl, with [Inno Setup 6](https://jrsoftware.org/isinfo.php) installed) or directly via bat script in dir:
 
@@ -146,7 +163,7 @@ packaging\build-windows.bat
 
 ## Data
 
-Everything lives in `~/.local/share/su1ra/` (SQLite history, settings, IDE scratch). Delete it for a factory reset.
+Everything lives in `~/.local/share/su1ra/` (SQLite history, settings, IDE scratch, server launch logs). Delete it for a factory reset. GUI-launched servers write logs to `~/.local/share/su1ra/logs/`.
 
 ## License
 

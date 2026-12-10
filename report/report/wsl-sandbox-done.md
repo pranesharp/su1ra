@@ -1,5 +1,11 @@
 # WSL sandbox for Windows tool runs — COMPLETED (resolved 2026-10-16)
 
+> **2026-12-10 status update:** still the design-of-record for the WSL
+> backend, and still shipped — but run_shell (added v0.3.3) now rides the
+> same wrapper (`wsl_wrap(tail=("bash","-s"))`, script on stdin). Read the
+> 2026-12-10 session-log entry for the current tool-tier picture; the active
+> handoff is the 2026-12-10 section of `report/AGENTS.md`.
+
 > **MOVED/COMPLETED.** This task is DONE (code shipped, e2e-verified, committed +
 > pushed in `3300ce2`/`e5f0ed0`). This file is now the decision-of-record archive.
 > The ACTIVE open work (the `/web` pane: screenshot `[ capture ]` crash + casual

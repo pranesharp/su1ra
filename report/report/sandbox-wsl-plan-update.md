@@ -1,5 +1,9 @@
 # WSL bwrap sandbox — plan discussion update (2026-10-16, this Windows box)
 
+> **2026-12-10:** the plan this file discusses is IMPLEMENTED (see
+> `wsl-sandbox-done.md`) and now also carries `run_shell` (v0.3.3). Historical
+> design reading; the active handoff is the 2026-12-10 section of `report/AGENTS.md`.
+
 Companion to `wsl-sandbox-done.md` (which carries the design of record) and the
 fplan.md "v2 ideas" block. This file records what changed after probing the
 real machine — including **two bugs found in the existing plan** — and the

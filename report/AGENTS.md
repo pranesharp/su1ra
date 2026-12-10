@@ -412,47 +412,60 @@ wipes everything) · /clear (current chat messages only, chat + settings kept) �
 - Engine install via in-app flow proven on this machine: real 1.44 GB stream, extract,
   spawn from <app>/ollama/bin/ollama; models in ~/.ollama survive engine removal.
 
-## NEXT SESSION STARTS HERE (2026-10-16 late handoff — web batch IMPLEMENTED, awaiting user click-through)
+## NEXT SESSION STARTS HERE (2026-12-10 handoff — multi-engine v0.3.3 SHIPPED + committed `70a0339`)
 
-- **Read this FIRST for the /web work: `report/report/web-features-next.md`** (now
-  marked RESOLVED). All three open items implemented in the working tree + rebuilt
-  dist (uncommitted until the user clicks through):
-  - **A. `[ capture ]` FIXED**: `desktop.py.capture_pane` = Pillow
-    `ImageGrab.grab()` + `GetClientRect`/`ClientToScreen` + virtual-screen scale
-    `f` on a WORKER thread (PrintWindow deleted — black bitmap). Pane rect crop
-    ({x,y,w,h}; dpr ignored) else full client area. Mechanics verified live.
-  - **B. Casual "thinking" leak ROOT-CAUSED**: `abminicpm52b:latest` is a GGUF-only
-    MiniCPM5-2b-abliterated import with bare `{{ .Prompt }}` template → Ollama
-    IGNORES `think:false` (verified live through /api/chat; SU1RA_DEBUG log at
-    main.py:1596 proves body='off'; send path not the bug). Reasoning arrives in
-    the CONTENT channel; splitThinking fix (2026-10-17, supersedes the 6e955e6
-    strictClose rule — see session-log): markers are the backend's own
-    `<think>`/`</think>` wrappers (`6e955e6` searched `' thinking'`/`' response'`,
-    which never occur in real content, so NOTHING ever collapsed and reasoning
-    rendered raw). Unclosed `<think>` tail collapses while streaming and, on the
-    final render, splits at its LAST `\n\n` — answer stays visible as content; no
-    blank line → collapse all (chat 65 msg 496, 2610 chars zero answer, renders
-    collapsed). Harness `report/report/repro-split-thinking.mjs` (19 cases) +
-    shipped-bundle live e2e PASS. No request-level lever stops this model — but
-    it is no longer on the box (models now: AbGem4-e2b + Qwen3.8-9b); re-check
-    the casual loadout in /settings.
-  - **C. adblock** — backend re-verified; `ab: on` click-through pending.
-- Also DONE + user-confirmed: **EdgeChromium link-click fix** —
-  `desktop.py._install_new_window_handler_win()` (pane clicks no longer replace the
-  whole app on Windows; GTK path untouched). And the **WSL sandbox is COMPLETED +
-  shipped** (committed `3300ce2`/`e5f0ed0`) — see `report/report/wsl-sandbox-done.md`.
-- Commit discipline: broken PrintWindow is gone; USER CONFIRMATION STILL REQUIRED
-  (click through [ capture ], casual summarize w/ think off, `ab: on`) then commit
-  the batch.
-- Machine state: venv (.venv), UI rebuilt, bundled ollama 0.40.1. Models on the box
-  NOW: ONLY `abminicpm52b:latest` + `Qwen3.8-9b:latest` (earlier
-  qwen3.5/gemma/deepseek list was stale). Backend httpx egress is
-  Cloudflare-WARP-routed → Wikipedia 403s the backend but the WebView2 iframe
-  renders fine (this drives the probe-vs-render divergence).
-- Queued next (user's list, not started): v0.3.2 GitHub release + SHA256 checksums +
-  terminal-styled landing page; npm-vs-yarn decision.
-- Browser pane link-click bug was RESOLVED (GTK) late 2026-10-13 and now on Windows
-  (2026-10-16, this session). Historical follow-ups: Bing unwrap, compact summarize,
-  fresh-boot summarize 422, divider drag all shipped. Verify UI by clicking the live
-  app (backend serves built UI on :8000 — most reliable surface).
-- User communicates goals + discusses before builds.
+- **v0.3.3 is the multi-engine release.** Su1ra now runs ANY local inference
+  server, not just Ollama. Read `report/report/session-log.md` section
+  "Su1ra work session — 2026-12-10" for the full account; `fplan.md` has the
+  per-feature boxes. The short version:
+  - `backend/engines/` — base chunk contract + registry + `ollama_native`
+    (wraps ollama.py) + one generic `openai_compat` for every /v1 server
+    (llama.cpp, LM Studio, vLLM, Strata, tqLLM…). Settings key is
+    **`provider`** (`ollama|openai_compat`) — NOT `engine` (that key already
+    means the Ollama device selector; deliberate spec deviation, documented).
+  - Per-chat provider pinning; `verb_caps` on /api/status drives ALL
+    provider-aware UI (the frontend never branches on provider names);
+    unsupported verbs answer `// … has no equivalent on <engine>`.
+  - `backend/launch_profiles.py` — GUI-start servers: llamacpp preset (GGUF
+    scan, free-port, ctx fixed at launch), lmstudio (`lms`), custom profiles
+    (`{port}` substitution). Restart bug FIXED (orphaned server from a
+    hard-killed session held :8080 → port drift → "never starts"; now:
+    pidfiles + reclaim ours, adopt-if-answering, URL saved on spawn,
+    probe rides out the 503 model-load window, launch lines show the real
+    URL + model, one-click remembers the last GGUF).
+  - `/term` — user's own shell in the right pane (PtySession + xterm 6).
+    HARD RULE: user-only, never a model tool (asserted in the harness).
+  - Casual mode arms the read/compute tool tier: read_document,
+    request_resources, run_python, run_shell (bash in the SAME bwrap/WSL
+    sandbox — `wsl_wrap(tail=)`); ws_* + builders stay build-only. The
+    sandbox is the safety boundary, not the mode flag. Armed-tool gate
+    refuses non-armed tools. /build nudge, /purge (confirm banner),
+    click-to-rename title also shipped.
+- **Harnesses:** 13 in `report/report/`, all passing 2026-12-10. New this
+  session: repro-engines-{adapter,commands,launch,term}.py +
+  repro-casual-tools.py. Run with
+  `XDG_DATA_HOME=$(mktemp -d) .venv/bin/python report/report/<name>.py` —
+  the XDG isolation is REQUIRED (two old harnesses redirect APPDATA, a
+  Windows-only convention, and will read the REAL DB on Linux without it).
+- **Release state:** Linux bundle rebuilt + verified
+  (packaging/Su1ra-linux-x64.tar.gz, 260 MB, engine modules confirmed in the
+  exe). **Windows installer NOT rebuilt — PyInstaller cannot cross-compile;**
+  run `packaging\build-windows.bat` on the Windows box. `su1ra.spec`
+  hiddenimports now includes engines.* + launch_profiles + the previously
+  missing modules. README rewritten around "any local inference server".
+- Machine state (Linux box): venv repaired after the folder rename
+  (project 2 → project 2SUTRA broke baked venv paths — launcher-linux.sh is
+  now rename-proof, calls .venv/bin/python by explicit path;
+  launcher-win.bat still owes the same fix). llama-server present at
+  /usr/bin/llama-server; user ran Inkling 2 Mini through the new launch path
+  at ~7–9 t/s. Models change often here — never trust a stale model list.
+- **Open (see fplan.md "Next up"):** launcher-win.bat rename-proofing,
+  ENGINES.md (v2 spec deliverable still owed), verify the global stop button
+  cancels compat streams, request_timeout setting, phase-2 remainder
+  (anthropic-compat, per-engine extras, richer launch-profile form), README
+  screenshots still 2026-10-06 era, GitHub release upload + Windows rebuild.
+- **Prior-session items below are historical** (web batch shipped; the
+  splitThinking fix and the MiniCPM think-leak story are background reading).
+- User communicates goals + discusses before builds. Verify UI claims by
+  clicking the live app (backend serves built UI on :8000) — API-level green
+  does not prove the pane rendered.

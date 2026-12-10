@@ -2073,7 +2073,7 @@ export default function App() {
           <div className="brand-line">
             <Logo size={20} />
             <span className="brand">Su1ra</span>
-            <span className="brand-ver">v0.3.2</span>
+            <span className="brand-ver">v0.3.3</span>
             <span className={`status-tag${status?.ok ? ' ok' : ''}`}>
               [{status?.ok ? 'ok' : 'offline'}]
             </span>

@@ -4,6 +4,72 @@ Living list — newest on top. Checked items move to `session-log.md` when built
 (Shared list: both human and assistant update as things get agreed.)
 
 ## Approved / queued
+- [x] **Multi-engine support (the v2 spec: `multi_engine_support_prompt_v2.md`) — BUILT 2026-12-10, v0.3.3.**
+      Adapter layer (`backend/engines/`: base chunk contract, registry,
+      `ollama_native` wrapping the existing ollama.py, one generic
+      `openai_compat` for every /v1 server — llama.cpp, LM Studio, vLLM,
+      SGLang, Strata, tqLLM). Settings key `provider` (`ollama |
+      openai_compat`) + `compat_base_url`/`compat_api_key`/`compat_max_tokens`;
+      per-chat provider pinning (birth-stamped, `titled_manually`-style NULL =
+      follow global). Deliberate naming deviation from the v2 spec: the new
+      key is `provider`, NOT `engine` — `engine` was already the Ollama device
+      selector (auto/cpu/gpu), renaming it would break the DB/API + the
+      repro-engine-switches harness. Command dispatch is per-engine with
+      `verb_caps` exposed via `/api/status`; unsupported verbs answer with a
+      standard `// … has no equivalent on <engine>` line (the v2 "no frontend
+      changes to the command set" rule kept). `/connect` on compat = full
+      diagnostic probe; `POST /api/provider/test` backs `[ test connection ]`.
+      Harnesses: repro-engines-adapter.py, repro-engines-commands.py.
+- [x] **GUI launch profiles — built 2026-12-10** (`backend/launch_profiles.py`).
+      Start servers from the GUI: llamacpp preset (finds `llama-server`, scans
+      ~/models · ~/Downloads · ~/.cache/llama.cpp for GGUFs, free-port picker,
+      context fixed at launch — that is WHY the picker exists), lmstudio preset
+      (`lms server start`, fire-and-forget), and user custom profiles (settings
+      key `launch_profiles` = [{name, command, cwd, url}], `{port}` gets a free
+      port). Spawned servers live in the same discipline as Ollama's: atexit
+      kill-on-close, /eject stops them under compat, user-started servers
+      never touched. Restart bug fixed 2026-12-10 (user-reported: after app
+      restart, launch "never started" — orphaned server from a hard-killed
+      session held :8080, launches silently drifted to :8081 while the saved
+      URL stayed 8080): pidfiles + `_reclaim_stale()` kills OUR previous-
+      session server (verified via /proc cmdline; foreign pids untouched),
+      adopt-if-answering before spawning, `launch_llamacpp_gguf` memory so
+      one-click relaunches the model that worked, URL saved unconditionally on
+      spawn (probe only grades readiness — llama.cpp answers 503 while the
+      GGUF loads, probe now rides that out up to 120s), every launch line
+      shows the ACTUAL url + model. Harness: repro-engines-launch.py.
+- [x] **`/term` — built 2026-12-10.** The user's own shell in the right pane
+      (`POST /api/term/open|input|close`, PtySession PTY, xterm 6 renderer —
+      zero new deps). One session, re-open replaces (no orphan shells), dies
+      with pane + backend. HARD RULE, structurally enforced: user-only, NEVER
+      a model tool (TOOLS has no term surface; harness asserts it).
+      Harness: repro-engines-term.py.
+- [x] **Casual tool tiers — built 2026-12-10** (user ask: "casual can't read
+      docs; also what about scipy math?"). Tools split into read/compute
+      (`read_document`, `request_resources`, `run_python`, NEW `run_shell`
+      — bash under the SAME bwrap/WSL sandbox, stdin-fed script) armed in
+      casual, vs act (`ws_*`, builders) build-only. The mode flag is product
+      intent; the SANDBOX is the safety boundary. Armed-tool gate refuses
+      non-armed tools (leaky model → one-line "switch to build mode").
+      Casual system prompt gains a run-numbers-don't-guess guidance line.
+      Harness: repro-casual-tools.py (contains a live sandbox-containment
+      check: home hidden, a touch inside $HOME never lands on real disk).
+- [x] **Small QoL batch — built 2026-12-10:** /build nudge (casual asks
+      matching NUDGE_RE get a `[ switch to /build & resend ]` banner; compute
+      asks never match — regex test cases in the harness), /purge with
+      click-to-confirm banner (`/purge confirm` for keyboard; settings/models
+      untouched), click-to-rename chat title (same store path as /rename,
+      blocks auto-title). All in App.jsx + index.css.
+- [x] **v0.3.3 release prep — done 2026-12-10:** README rewritten around "any
+      local inference server" (multi-engine section, engine-layer diagram,
+      Ollama-centric claims diluted, new command rows), version bumped in
+      package.json + brand-ver + README, `packaging/su1ra.spec` hiddenimports
+      gained engines.* + launch_profiles + the previously-missing modules
+      (old spec froze a binary that would crash on first engine dispatch),
+      frontend rebuilt, Linux bundle rebuilt + verified (260 MB tar.gz, engine
+      modules confirmed embedded). Windows installer NOT rebuilt —
+      PyInstaller cannot cross-compile; run `packaging\build-windows.bat` on
+      the Windows box (WSL + Inno Setup 6).
 - [x] Auto-context listing injection (always) + mandatory tool-use sentence — built 2026-10-09 (backend only, in installer below)
 - [x] README v0.3.0 refresh (workspace section, /mkdir + /cd rows, modes-compared note, Ollama troubleshooting pointer, version strings) — written 2026-10-09, screenshots left for human
 - [x] File import Tier 1 (images) + Tier 2 (documents: pdf/docx/pptx/xlsx/csv/text/code) + app-wide drag & drop (incl. Wayland/Hyprland) — built 2026-10-13
@@ -14,6 +80,23 @@ Living list — newest on top. Checked items move to `session-log.md` when built
 - [x] **`/web` replaced by an in-app browser pane** 2026-10-13 (final shape). All search machinery DELETED — `backend/websearch.py`, `/api/web/search` + `/api/web/fetch`, the search-API settings box, `/webf`, the scrape, the captcha flow. `/web <url or query>` now opens the right-hand split pane as a lightweight browser: URL bar, back/forward/refresh, engine dropdown (Google/Brave/DDG/Yandex/Bing, default Bing), sandboxed iframe, `[ open externally ]`. Google/Brave/DDG block framing (X-Frame-Options) so the pane shows a hint + the external escape hatch; Bing/Yandex frame fine. No API, no key, no scraping.
 
 - [x] Browser pane fixes 2026-10-13 (late): result clicks load in the pane (pywebview nav handler replaced), Bing `ck/a` redirect unwrapping so `[ summarize page ]` works, compact `// summarize page: <title>` chat line, summarize works on a fresh start (no chat yet), pane divider drag no longer sticks + width clamp — details in `session-log.md`
+
+## Next up (discussed 2026-12-10, not started)
+- [ ] launcher-win.bat rename-proofing (Linux twin fixed 2026-12-10: venv
+      baked-in paths broke after the folder rename project 2 → project 2SUTRA;
+      launcher now calls .venv/bin/python by explicit path. The .bat still
+      relies on activation-style paths — same bug class, and a Windows venv
+      has the exact same rename fragility)
+- [ ] ENGINES.md (v2 spec deliverable, still owed): architecture, provider-vs-
+      engine naming note, how to add an engine, error matrix
+- [ ] Verify the global stop button actually cancels an openai_compat stream
+      (built for Ollama, mechanism should be engine-agnostic — UNVERIFIED)
+- [ ] request_timeout setting (v2 spec §4 leftover)
+- [ ] Phase 2 per the v2 spec: launch profiles are IN, remaining: anthropic-
+      compat adapter, per-engine extras panels (LM Studio runtime load/unload),
+      richer launch-profile form (gpu layers, parallel slots, log pane)
+- [ ] README screenshots: still 2026-10-06 era — casual chat + build mode +
+      the new engine picker/launch buttons deserve fresh ones
 
 ## v2 ideas (discussed, unapproved)
 - [ ] Browser pane: track in-iframe navigation (links clicked INSIDE a page) so summarize uses the page actually shown
@@ -34,7 +117,10 @@ Living list — newest on top. Checked items move to `session-log.md` when built
       + 7/7 failpaths + in-app e2e (qwen3.5:0.8b tool block: uid 65534, cwd
       /work, no /mnt, net blocked, write-back hit the active project on
       Windows). Full account: `session-log.md` 2026-10-16 close-out.
-- [ ] GitHub releases: **v0.3.2** (+ optional v0.2.0 fallback), `packaging/output/` to .gitignore — installer REBUILT on the Windows box 2026-10-15 (v0.3.2, ProductVersion 0.3.2, SHA256 in session-log.md); remaining: upload release + checksums + terminal-styled landing page wired to `releases/latest/download/Su1ra-setup-x64.exe`
+      2026-12-10: the WSL wrapper gained a `tail=` param (bash -s for
+      run_shell — same stdin discipline), and run_shell reuses this whole
+      backend.
+- [ ] GitHub releases: **v0.3.3** (+ optional v0.2.0 fallback), `packaging/output/` to .gitignore — v0.3.2 installer was REBUILT on the Windows box 2026-10-15 (SHA256 in session-log.md); v0.3.3 Windows installer must be rebuilt there too (PyInstaller can't cross-compile — 2026-12-10); remaining: upload release + checksums + terminal-styled landing page wired to `releases/latest/download/Su1ra-setup-x64.exe`
 
 ## Parked / someday
 - [ ] **Video import (Tier 3 of file-import)** — ON HOLD 2026-10-13, awaiting use case.

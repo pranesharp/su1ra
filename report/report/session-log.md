@@ -2197,3 +2197,245 @@ this box (ollama 0.40.1 live, qwen3.5:0.8b, ~2400-token prompt):
   build_history (a big ws_read replays in full every turn — next biggest win after
   this one, but costs the model its earlier tool knowledge), KV cache quantization
   (OLLAMA_KV_CACHE_TYPE), frontend per-delta render throttle (smoothness only).
+# Su1ra work session — 2026-12-10 (multi-engine, launch profiles, /term, casual tiers, v0.3.3)
+
+The multi-engine session. Spec: `../multi_engine_support_prompt_v2.md` (v1 is
+the earlier draft). Everything below shipped in one day, committed as
+`70a0339` ("Engine revamp…") + the v0.3.3 release prep on top. Five harnesses
+written this session; all nine in `report/` pass; frontend builds clean.
+
+## What the user asked for, in their words → what shipped
+
+1. "Any inference can run on the backend" → the engine layer
+2. "Commands tuned to the active engine, uniform up front" → verb_caps + dispatch
+3. "AI to work in the terminal" + "manual button to start servers from GUI"
+4. "Casual mode can't read docs; what about scipy math?" → tool tiers
+5. "Restart app → start llama-server NEVER works" → the port-drift bug (below)
+6. "Update README, dilute Ollama-centric text, v0.3.3, remake the executable"
+
+## Built
+
+### 1. Engine layer (`backend/engines/`, task 1)
+- `base.py`: Engine ABC + the chunk contract = the EXACT dict shapes
+  main.py's tool loop already consumed (`delta` thinking-wrapped, `tool_calls`,
+  `stats`, `done`, `error`) + `verb_caps()` + `health()` + `NotSupportedError`.
+- `openai_compat.py`: ONE generic adapter for every /v1 server. SSE parsing,
+  `reasoning_content`/`reasoning` → think channel, string tool-call args
+  decoded (the loop's accumulate/finalize already handled both shapes),
+  usage→stats mapping (missing → n/a, never 0), 401/404/429 mapped to the v2
+  spec's error matrix. Capability probe: ~16-token streaming chat offering a
+  `su1ra_probe` tool; observed fields decide tools/think caps; cached per
+  model, user-overridable.
+- `ollama_native.py`: wraps the existing ollama.py functions — behavior of
+  the default path preserved (acceptance #1: "behave exactly as before").
+- `registry.py`: get_engine(provider, base_url, api_key); per-chat overrides.
+- Settings: `provider` (ollama|openai_compat) + `compat_base_url`,
+  `compat_api_key` (write-only; never echoed), `compat_max_tokens`; per-chat
+  `provider`/`provider_base_url` birth-stamped (NULL = follow global — same
+  pattern as code_mode).
+- **Naming decision of record:** the v2 spec said name the key `engine`; it
+  is `provider` because `engine` was ALREADY the Ollama device selector
+  (auto|cpu|gpu — store.py, engine_env(), repro-engine-switches.py). Renaming
+  would have broken the DB + API + harness for zero visible gain. Documented
+  as a deliberate deviation; ENGINES.md still owes the full note.
+
+### 2. Command dispatch + provider-aware UI (task 2)
+- `verb_caps()` per engine (`pull/remove/library/start/stop/unload`) exposed
+  via `/api/status`; the frontend NEVER branches on provider names, it reads
+  the caps — a phase-2 engine flips flags, UI follows.
+- Routes dispatch: `/models/pull` (NDJSON error line), `/models/{n}` DELETE
+  (400 + guidance), `unload` (not_supported payload), `/eject` (stops what
+  su1ra started; "user-managed" line otherwise), `/connect` (compat → full
+  probe: reachable/auth/models/latency), `/api/disk` (free: null, n/a).
+- `POST /api/provider/test`: the diagnostic behind [ test connection ] and
+  /connect — optional unsaved base_url/key overrides so the user can test
+  BEFORE saving.
+- Frontend: SettingsModal provider toggle + compat panel (base_url, LM
+  Studio/llama.cpp presets, write-only key, max_tokens, test button);
+  Ollama-only panels (device auto/cpu/gpu, Vulkan/iGPU, restart) render only
+  under provider=ollama. ModelHub read-only when caps say so; OllamaSetup
+  callout suppressed under compat. /help annotates availability.
+
+### 3. Launch profiles (`backend/launch_profiles.py`, pulled forward from phase 2)
+- Presets: **llamacpp** (find llama-server on PATH + common dirs; GGUF scan of
+  ~/models · ~/Downloads · ~/.cache/llama.cpp; `-m gguf -c ctx --port`, ctx
+  FIXED at launch — llama.cpp allocates KV at boot, which is WHY the picker
+  exists), **lmstudio** (`lms server start`, fire-and-forget — LM Studio owns
+  the process), **custom** (user profile: {name, command, cwd, url};
+  `{port}` → free port; URL hint says where it will answer).
+- Discipline: same as Ollama's spawned server — atexit kill-on-close,
+  /eject stops them under compat, user-started servers NEVER touched,
+  re-launch guard.
+- Routes: GET /api/provider/launch/options (binary found, ggufs, profiles,
+  running), POST /api/provider/launch (auto-saves compat_base_url when the
+  active provider is openai_compat; runs in a WORKER THREAD — the probe must
+  never touch the uvicorn loop; that deadlock was hit and fixed in this
+  session), POST /api/provider/launch/stop.
+- verb_caps.start/stop go DYNAMIC for compat (detection / has_spawned()).
+- UI: empty-state `[ start llama-server ]` + `[ choose a server... ]` when a
+  launchable profile exists (even under Ollama — escape hatch), settings
+  panel with GGUF+ctx picker, custom-profile editor, stop button.
+- User verified on real hardware: Inkling 2 Mini ~7–9 t/s through the whole
+  chain.
+
+### 4. THE RESTART BUG (user-reported, the session's best catch)
+- Symptom: "whenever I restart the app, I hit start llama-server, and it
+  NEVER starts… I have to get into settings, change it to localhost, then
+  hit start there."
+- Evidence trail (user's own log, ~/.local/share/su1ra/logs/launch-llamacpp.log):
+  `listening on http://127.0.0.1:8081` then later
+  `cleaning up before exit`. Root cause chain: a previous session ended
+  WITHOUT clean shutdown (hard kill → atexit never ran) → its llama-server
+  survived holding :8080 → next launch found 8080 busy and silently drifted
+  to 8081 (the free-port picker did its job, invisibly) → the saved
+  compat_base_url and the empty state still pointed at 8080 → "never starts".
+  The user's manual URL workaround "worked" because a settings-side relaunch
+  re-saved whichever port actually answered.
+- Fixes (all regression-covered in repro-engines-launch.py):
+  1. pidfiles (`launch-<profile>.pid`) + `_reclaim_stale()` — a server from
+     OUR pidfile survives a hard kill? Terminate+kill it on next launch/app
+     boot; port comes back. PID-recycling guarded by reading
+     /proc/<pid>/cmdline for the expected binary name; foreign pids proven
+     untouched in the harness.
+  2. Adopt-before-spawn: if the preferred port already answers /v1/models,
+     connect to it instead of spawning a competitor.
+  3. URL saved UNCONDITIONALLY on spawn (we chose the port — it's known);
+     the probe only grades readiness. Previously the save was gated on probe
+     success, which is exactly what bit: llama.cpp answers HTTP 503 while
+     the GGUF loads (minutes, cold), the old 20s probe lost that race, and
+     the user had to type the URL themselves.
+  4. Probe rework: reachable-but-5xx = "loading, keep waiting" (up to 120s
+     for llamacpp, 45s custom); a ConnectError only gives up after a
+     first-contact window (the process may not have bound yet); only a bad
+     key aborts early. health() now reports 503/502 as "model loading" and
+     HTTP errors separately from connect errors.
+  5. Honesty: every launch line shows the ACTUAL url + model file; one-click
+     remembers `launch_llamacpp_gguf` (relaunch what worked, not "first file
+     in Downloads").
+
+### 5. /term (task 3)
+- Backend: POST /api/term/open (NDJSON stream; one session — re-open
+  replaces, no orphan PTYs; starts in workspace.project_dir() → root →
+  $HOME), /api/term/input (raw keystrokes verbatim + TIOCSWINSZ resize),
+  /api/term/close. PtySession read semantics: None = idle (keep looping),
+  b"" = EOF (shell gone), poll() != None = exited — the generator breaks on
+  b"" and emits {exit: n}.
+- Frontend: TermPane.jsx — xterm 6 + fit addon (ALREADY in package.json for
+  the IDE console; zero new deps), keystrokes serialized through input
+  fetches (order preserved while fetches are in flight), fit-on-resize via
+  ResizeObserver, honest end states ("shell exited — /term to reopen").
+  /term command toggles the pane (right-pane mode, sibling to /editor).
+- **HARD RULE (structural, not by convention): the terminal is USER-ONLY.**
+  No ws_* bridge, no tool path, nothing the model can enqueue or read —
+  model-written code stays in the sandbox; full-privilege commands are typed
+  by the human. The harness asserts TOOLS contains no term surface.
+- Harness lesson: TestClient serializes per client — ALL term calls must run
+  on one driver thread; a bare client.post on the never-ending open stream
+  from the main thread deadlocks the harness (hit + fixed).
+
+### 6. Casual tool tiers + run_shell (the user's scipy question)
+- User's exact probe: "I ask the ai to do some math in casual mode, and it
+  needs scipy… then?" — the original two-tier plan (read-only in casual)
+  would have made casual math impossible or nudged /build (hostile for an
+  integral). Resolution: the SANDBOX is the safety boundary, not the mode
+  flag. Tiers: read/compute (read_document, request_resources, run_python,
+  run_shell) armed EVERYWHERE; act (ws_*, builders) build-only.
+- `run_shell` (runner.py): bash under the same discipline as run_python —
+  bwrap `bash -c` on Linux; on Windows bwrap-in-WSL via `bash -s` with the
+  script on STDIN (wsl_wrap grew a `tail=` param; nothing is quoted through
+  wsl.exe); plain fallback with the same loud "unsandboxed" reporting. Shared
+  `_execute()` core (spawn/stream/timeout/caps) extracted — run_python and
+  run_shell cannot drift apart. Verified live: sandbox on, real bash output,
+  run_python unregressed.
+- Armed-tool gate in the chat loop: a leaky model calling ws_write in casual
+  gets `[ws_write is not available in this mode… switch to build mode]` as a
+  tool result, not an execution. (Placement lesson: the gate must sit BEFORE
+  the dispatch chain — my first version was a dead `else` after the elif
+  chain had already executed the tool. Harness caught it.)
+- Casual system prompt guidance: run numbers, never guess digits; file
+  artifacts → one short line pointing to build mode.
+
+### 7. QoL batch (user asks in one message)
+- /build nudge: casual asks matching NUDGE_RE get a `[ switch to /build &
+  resend ]` banner above the composer — the message ALWAYS sends normally
+  (never blocked), one click switches mode + re-sends into the new build
+  chat. Regex deliberately silent on compute asks ("integrate x^2 with
+  scipy" must NOT nudge) — test cases in the harness.
+- /purge: click-to-confirm banner (`[ yes, delete everything ] / [ keep ]`),
+  typed `/purge confirm` also works; clears chats only — settings, models,
+  engines untouched (asserted: provider survives).
+- Click-to-rename title: the top-left chat title (✎ on hover) → inline edit
+  → same updateConversation path as /rename → titled_manually blocks
+  auto-title.
+
+### 8. v0.3.3 release prep
+- README rewritten: "any local inference server" framing, engine-layer
+  architecture diagram, Multi-engine section, Ollama-only claims diluted
+  (pull/rm marked Ollama's, /eject "stops what Su1ra started", /connect
+  probes on any engine), requirements lead with llama.cpp/GGUF, new command
+  rows, sandbox section covers casual compute, data section notes launch
+  logs. Version in README + package.json + brand-ver.
+- packaging/su1ra.spec hiddenimports gained engines.* + launch_profiles +
+  ollama_setup/puller/workspace/sandbox (previously missing even though
+  main.py imported them — the OLD frozen installers only worked because
+  PyInstaller's import graph happened to catch them transitively).
+- PyInstaller was NOT installed in the venv (build script expects
+  .venv/bin/pyinstaller) — installed 6.22.3.
+- Linux bundle REBUILT + verified: packaging/Su1ra-linux-x64.tar.gz (260 MB),
+  engine modules confirmed embedded (strings check on the exe + PYZ magic),
+  v0.3.3 in the bundled JS.
+- **Windows installer NOT rebuilt** — PyInstaller cannot cross-compile; must
+  run `packaging\build-windows.bat` on the Windows box (WSL + Inno Setup 6).
+  Told the user plainly; the spec fix means the next Windows build is safe.
+
+## Also fixed this session (pre-session odds and ends)
+- launcher-linux.sh: the venv was created when the folder was named
+  `project 2` — the rename to `project 2SUTRA` left 23 files with stale
+  baked-in paths, so `source .venv/bin/activate` silently fell back to
+  /usr/bin/python and desktop.py died on `import uvicorn`. Repaired the venv
+  in place (sed the paths back), then made the launcher RENAME-PROOF: call
+  `.venv/bin/python` by explicit path (works at any path — activate scripts
+  don't) and `-m pip` for installs. launcher-win.bat still owes the same fix.
+- tool-loop harness stub updated for the adapter signature (fake_stream_chat
+  lacked max_tokens).
+
+## Harness inventory (all in this dir, all passing 2026-12-10)
+- repro-engines-adapter.py — 36 checks: chunk contract, SSE parsing, think
+  mapping, tool-arg decode, stats mapping, error matrix, probe, registry.
+- repro-engines-commands.py — verb_caps shapes, dispatched routes under both
+  engines, not-supported payloads, birth-pinning, provider/test.
+- repro-engines-launch.py — 26 checks: options shape, profile round-trip,
+  custom launch with {port}, probe riding out a 503 loader, slow-loader
+  url-still-saved (the actual bug fix), verb_caps flips, /eject stops ours,
+  stale-reclaim (ours killed, foreign alive, dead pid cleaned), last-gguf.
+- repro-engines-term.py — no-model-surface, 404s, open→prompt→typed echo→
+  marker back, reopen-replaces, resize, close.
+- repro-casual-tools.py — casual tier membership, run_shell executed
+  sandboxed (metadata says so), leaky ws_write refused, containment (home
+  hidden; write to $HOME never lands on disk), build keeps everything,
+  NUDGE_RE cases, purge-keeps-settings.
+- Pre-existing: repro-engine-switches, repro-mode-prompts, repro-think-levels,
+  repro-tool-loop (stub updated), repro-build-cache, repro-chat-naming,
+  repro-resource-cart, repro-editor*, repro-split-thinking.
+
+## Harness-writing lessons (cost real time here; don't repeat)
+1. TestClient serializes requests per client — one driver thread for all
+   calls to a streaming route, or you deadlock the harness.
+2. A mock /v1 that scripts ONE tool round must special-case the capability
+   probe (it POSTs /chat/completions too) or the probe eats the script.
+3. Fake fixtures: argv indexes, brace counts in f-strings, str vs Path —
+   three harness failures were fixture bugs, zero were product bugs. Write
+   the fixture, run it standalone, THEN wire the assertions.
+4. Assertion honesty: my first /etc/passwd check had the wrong threat model
+   (bwrap shows a read-only /etc BY DESIGN). The real containment test is
+   home-hidden + write-never-lands. Assert the property you actually mean.
+
+## Open for next session (also in fplan.md "Next up")
+- launcher-win.bat rename-proofing
+- ENGINES.md (v2 spec deliverable still owed)
+- Verify global stop button cancels compat streams (unverified)
+- request_timeout setting
+- Phase 2 remainder: anthropic-compat, per-engine extras (LM Studio runtime
+  load/unload), richer launch-profile form (gpu layers, parallel slots)
+- README screenshots: still 2026-10-06 era
+- Windows installer rebuild on the Windows box + GitHub release upload
