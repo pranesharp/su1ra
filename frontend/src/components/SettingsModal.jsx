@@ -135,7 +135,7 @@ function ModelSelect({ label, value, onChange, models }) {
   )
 }
 
-export default function SettingsModal({ status, conversation, accent, sandboxTools, sandboxBackend, model, models, loadout, view, onViewChange, bgBrightness, bgContrast, engine, engineVulkan, engineIgpu, provider, compatBaseUrl, compatApiKeySet, compatMaxTokens, launchProfiles, onLaunched, workspace, defaultSystemPrompt, defaultSystemPromptCasual, mode, onSave, onClose, onOpenModels, onServerChanged }) {
+export default function SettingsModal({ status, conversation, accent, sandboxTools, sandboxBackend, model, models, loadout, view, onViewChange, bgBrightness, bgContrast, engine, engineVulkan, engineIgpu, provider, compatBaseUrl, compatApiKeySet, compatMaxTokens, launchProfiles, onLaunched, workspace, defaultSystemPrompt, defaultSystemPromptCasual, mode, onSave, onClose, onOpenModels, onServerChanged, websearchApi, websearchSearxngUrl, websearchBraveKeySet }) {
   const [ollamaUrl, setOllamaUrl] = useState(status?.url || 'http://localhost:11434')
   // which SERVER su1ra talks to (ollama native | any OpenAI-compatible /v1).
   // NOT the `engine` prop below — that stays the ollama DEVICE selector.
@@ -172,6 +172,25 @@ export default function SettingsModal({ status, conversation, accent, sandboxToo
   // half-typed absolute path can never become the live root mid-typing.
   const [wsRootText, setWsRootText] = useState(workspace?.root || '')
   const [wsMsg, setWsMsg] = useState('')
+  // Web search: backend dropdown commits at once; instance URL + Brave key
+  // commit on blur (half-typed keys must not fire queries).
+  const [wsApiSel, setWsApiSel] = useState(websearchApi || 'searxng')
+  const [wsSearxText, setWsSearxText] = useState(websearchSearxngUrl || '')
+  const [wsBraveText, setWsBraveText] = useState('')
+  const [wsSearchMsg, setWsSearchMsg] = useState('')
+  function commitWsSearch() {
+    const url = (wsSearxText || '').trim()
+    const key = (wsBraveText || '').trim()
+    if (!url && !key) return
+    setSaveState('saving')
+    const patch = {}
+    if (url && url !== (websearchSearxngUrl || '')) patch.websearchSearxngUrl = url
+    if (key) patch.websearchBraveKey = key
+    if (!Object.keys(patch).length) return
+    onSaveRef.current(patch)
+      .then(() => { setSaveState('saved'); setWsSearchMsg('// web search settings saved') })
+      .catch((err) => { setSaveState('error'); setWsSearchMsg(`// ${err.message || 'invalid'}`) })
+  }
   function commitWsRoot() {
     const v = (wsRootText || '').trim()
     if (!v || v === (workspace?.root || '')) return
@@ -662,6 +681,53 @@ export default function SettingsModal({ status, conversation, accent, sandboxToo
           />
           <p className="prompt-note">// active project: {workspace?.project || '(none — /cd <name>)'} · /mkdir creates · /cd switches · saved on blur/Enter{wsMsg ? ` ${wsMsg}` : ''}</p>
         </label>
+        <div className="hub-launch">
+          <div className="hub-title">Web search (model tool — casual + build)</div>
+          <div className="hub-sub">what the model queries for live info. searxng is keyless and free; brave needs a free key (2,000 queries/mo)</div>
+        </div>
+        <label>
+          <span>Search backend</span>
+          <select
+            className="modal-select"
+            value={wsApiSel}
+            onChange={(e) => { setWsApiSel(e.target.value); commitNow({ websearchApi: e.target.value }) }}
+          >
+            <option value="searxng">searxng — free, no key (default)</option>
+            <option value="brave">brave — free key, 2k/month</option>
+            <option value="duckduckgo">duckduckgo — free scrape, may hit bot-walls</option>
+          </select>
+        </label>
+        {wsApiSel === 'searxng' && (
+          <label>
+            <span>SearXNG instance URL (any public instance, or self-host for unlimited)</span>
+            <input
+              type="text"
+              spellCheck={false}
+              value={wsSearxText}
+              placeholder="https://searxng.site/api/search"
+              onChange={(e) => { setWsSearxText(e.target.value); setWsSearchMsg('') }}
+              onBlur={commitWsSearch}
+              onKeyDown={(e) => { if (e.key === 'Enter') e.target.blur() }}
+            />
+          </label>
+        )}
+        {wsApiSel === 'brave' && (
+          <label>
+            <span>Brave API key {websearchBraveKeySet ? '(saved — type to replace)' : '(free at brave.com/search/api)'}</span>
+            <input
+              type="password"
+              value={wsBraveText}
+              placeholder={websearchBraveKeySet ? '••••••••' : 'paste your key'}
+              onChange={(e) => { setWsBraveText(e.target.value); setWsSearchMsg('') }}
+              onBlur={commitWsSearch}
+              onKeyDown={(e) => { if (e.key === 'Enter') e.target.blur() }}
+            />
+          </label>
+        )}
+        {wsApiSel === 'duckduckgo' && (
+          <p className="prompt-note">// best-effort: DDG's bot-wall can block queries — searxng avoids that entirely</p>
+        )}
+        {wsSearchMsg && <p className="prompt-note">{wsSearchMsg}</p>}
         <div className="hub-launch">
           <div className="hub-title">Inference provider</div>
           <div className="hub-sub">which server su1ra talks to — ollama, or any OpenAI-compatible /v1 server (llama.cpp, LM Studio, vLLM, Strata...)</div>

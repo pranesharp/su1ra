@@ -2529,3 +2529,34 @@ written this session; all nine in `report/` pass; frontend builds clean.
   route-level checks must sit AFTER TestClient exists; the null-override
   expectation must model what the MOCK does (it always calls the probe
   tool -> probe says True). 48 PASS in repro-engines-adapter.py.
+
+## FEATURE (2026-12-11): web search (both modes, free-first) + OS-clock awareness
+- User asks: (1) websearch setting with custom API, free default, allowed in
+  casual AND build; (2) the AI always aware of current date/time from the OS.
+- Search backends (setting websearch_api): **searxng DEFAULT** (keyless, any
+  instance — websearch_searxng_url; public one preconfigured), **brave**
+  (free 2k/mo key, websearch_brave_key — recommended upgrade), **duckduckgo**
+  (keyless scrape fallback; bot-wall reported honestly, not silently empty —
+  the 2026-10-13 captcha disaster avoided by design: no scraping in the
+  default path). backend/websearch.py; tools web_search (5-8 results,
+  title/url/snippet) + fetch_url (SSRF-guarded: loopback/RFC1918/link-local/
+  metadata blocked, http(s) only, 20k text cap, HTML→text) — BOTH in the
+  _EVERYWHERE tier (casual + build). Settings UI: backend dropdown +
+  instance/key fields (blur-commit; key write-only like compat_api_key).
+- Clock: get_datetime tool (everywhere tier; tz-aware ISO + epoch + weekday
+  from the host OS clock) + a trailing context note on EVERY request (both
+  modes, KV-cache pattern like ws_tail): "current date/time from the OS
+  clock: <weekday, d Month Y HH:MM:SS +ZZZZ (tz)>". Model never guesses
+  "today"; date MATH goes through run_python per the guidance lines.
+- Harness: repro-websearch-datetime.py — 18 checks, ALL mocked (a harness
+  must never touch the live web: searxng/brave/ddg URLs are module attrs,
+  pinned to the loopback mock; product BRAVE_URL/DDG_URL indirection added
+  for that). Cover: 3-backend parsing, key-missing/quota/bot-wall/empty
+  errors, unknown-backend fallback, SSRF blocks + lifted-block read,
+  tier membership, clock tz. Fixture lessons (again): asyncio.run not
+  awaited in the first draft; bytes literals can't hold em-dashes; the ddg
+  mock initially served JSON where the product parses HTML; fake DNS via
+  socket.getaddrinfo patching is patch-order-dependent under asyncio —
+  loopback-with-lifted-blocks beats resolver games.
+- NOT yet exercised against real searxng/brave — first live query is the
+  real test (same as the llama.cpp installer).

@@ -25,6 +25,7 @@ import gpumon
 import ollama
 import ollama_setup
 import launch_profiles
+import websearch
 import engine_installer
 from engines import registry as engine_registry
 import pptx_builder
@@ -468,6 +469,60 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "web_search",
+            "description": (
+                "Search the web (DuckDuckGo-class results: title, url, snippet). Use for "
+                "anything time-sensitive (news, prices, releases, weather), anything past "
+                "your training window, or when the user asks you to look something up. "
+                "Returns up to 8 results; fetch_url one of them to read the page."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Search query — specific beats broad"},
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "fetch_url",
+            "description": (
+                "Fetch one http(s) page and return its readable text (tags stripped, "
+                "capped at ~20k chars). Use after web_search to read a result, or when "
+                "the user hands you a bare URL. Internal addresses are blocked."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "http(s) URL to read"},
+                },
+                "required": ["url"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_datetime",
+            "description": (
+                "Current date and time from the OS clock (timezone-aware, includes epoch "
+                "seconds and weekday). Use whenever the current date/time matters — 'what "
+                "day is it', 'how long until X', 'was Y before Z', timestamps for files or "
+                "logs. NEVER guess the date: you cannot know it except through this tool "
+                "or the date in the context note above."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "build_pptx",
             "description": (
                 "Build a real .pptx presentation from a structured outline. ALWAYS prefer "
@@ -818,7 +873,7 @@ _TOOL_NAMES = frozenset(t["function"]["name"] for t in TOOLS)
 #   everywhere — read/compute: chat-scoped reads + sandboxed execution
 #                (bwrap/WSL: no user files, no workspace). Safe in casual.
 #   build      — act: workspace writes + artifact builders. Build mode only.
-_EVERYWHERE = frozenset({"read_document", "request_resources", "run_python", "run_shell"})
+_EVERYWHERE = frozenset({"read_document", "request_resources", "run_python", "run_shell", "web_search", "fetch_url", "get_datetime"})
 EVERYWHERE_TOOLS = [t for t in TOOLS if t["function"]["name"] in _EVERYWHERE]
 # Literal special tokens models leak into content when they break their own
 # tool-call template (observed: Qwen3.8 emitting "<|tool_call|>call:read_document[doc:1]").
@@ -1011,6 +1066,9 @@ class SettingsUpdate(BaseModel):
     cap_overrides: dict | None = None
     workspace_root: str | None = None
     active_project: str | None = None
+    websearch_api: str | None = None
+    websearch_searxng_url: str | None = None
+    websearch_brave_key: str | None = None
 
 
 class RunRequest(BaseModel):
@@ -1996,6 +2054,9 @@ async def get_settings():
         "launch_profiles": launch_profiles.custom_profiles(),
         "workspace_root": str(workspace.root()),
         "active_project": workspace.active_project(),
+        "websearch_api": store.get_setting("websearch_api") or "searxng",
+        "websearch_searxng_url": store.get_setting("websearch_searxng_url") or "",
+        "websearch_brave_key_set": bool(store.get_setting("websearch_brave_key")),
     }
 
 
@@ -2033,6 +2094,9 @@ async def update_settings(body: SettingsUpdate):
         and body.cap_overrides is None
         and body.workspace_root is None
         and body.active_project is None
+        and body.websearch_api is None
+        and body.websearch_searxng_url is None
+        and body.websearch_brave_key is None
     ):
         raise HTTPException(422, "nothing to update")
     if body.default_think is not None:
@@ -2103,8 +2167,7 @@ async def update_settings(body: SettingsUpdate):
         store.set_setting("compat_api_key", body.compat_api_key.strip())
     if body.compat_max_tokens is not None:
         store.set_setting("compat_max_tokens", str(max(0, int(body.compat_max_tokens))))
-    if body.cap_overrides is not None:
-        # per-model capability overrides: {"<model>": {"tools": true|false,
+    if body.cap_overrides is not None:        # per-model capability overrides: {"<model>": {"tools": true|false,
         # "thinking": ...}} — the escape hatch when the probe false-negatives
         # on a model (chatty models answer the probe in text, get marked
         # toolless, then correctly deny having a sandbox). null = probe wins.
@@ -2137,6 +2200,15 @@ async def update_settings(body: SettingsUpdate):
             clean.append({"name": nm, "command": p["command"].strip(),
                           "cwd": (p.get("cwd") or "").strip(), "url": (p.get("url") or "").strip()})
         store.set_setting("launch_profiles", json.dumps(clean))
+    if body.websearch_api is not None:
+        api = body.websearch_api.strip().lower()
+        if api not in ("searxng", "brave", "duckduckgo"):
+            raise HTTPException(422, "websearch_api must be searxng | brave | duckduckgo")
+        store.set_setting("websearch_api", api)
+    if body.websearch_searxng_url is not None:
+        store.set_setting("websearch_searxng_url", body.websearch_searxng_url.strip())
+    if body.websearch_brave_key is not None:
+        store.set_setting("websearch_brave_key", body.websearch_brave_key.strip())
     if body.engine_vulkan is not None:
         store.set_setting("engine_vulkan", "1" if body.engine_vulkan else "0")
     if body.engine_igpu is not None:
@@ -2503,7 +2575,9 @@ async def chat(body: ChatRequest):
                 sys_prompt + "\n\n" if sys_prompt.strip() else ""
             ) + (
                 "[tools: you have run_python and run_shell (sandboxed — no access to the "
-                "user's files or project) and read_document for attached docs. For ANY "
+                "user's files or project), read_document for attached docs, web_search + "
+                "fetch_url for live web lookups (news, prices, docs pages, anything past "
+                "your training data), and get_datetime for the current OS date/time. For ANY "
                 "number you would otherwise compute in your head (math, statistics, unit "
                 "conversions, date arithmetic, library availability), RUN IT and report "
                 "the printed result — estimated digits are a failure. If the user asks "
@@ -2636,6 +2710,22 @@ async def chat(body: ChatRequest):
             }
         )
 
+    # OS clock tail (BOTH modes): the model must never guess "today". Rides
+    # as a trailing context note (same KV-cache pattern as ws_tail) so every
+    # request sees fresh wall-clock time from the host OS.
+    if history and history[-1]["role"] == "user":
+        import datetime as _dt
+        now = _dt.datetime.now().astimezone()
+        history.append({
+            "role": "user",
+            "content": (
+                "[context note — auto-attached by the system, not typed by the user: "
+                f"current date/time from the OS clock: {now.strftime('%A, %d %B %Y %H:%M:%S')} "
+                f"{now.strftime('%z')} ({now.tzinfo}). Use get_datetime for a fresh "
+                "reading mid-task and run_python for any date math.]"
+            ),
+        })
+
     async def generator():
         yield json.dumps({"user_id": user_row["id"]}) + "\n"
         working = list(history)
@@ -2751,6 +2841,37 @@ async def chat(body: ChatRequest):
                     except Exception as exc:
                         result = None
                         result_text = f"[execution error: {exc}]"
+                elif name == "web_search":
+                    try:
+                        query = str(arguments.get("query") or "").strip()
+                        res = await websearch.search(query)
+                        if res.get("ok"):
+                            lines = [f"{i}. {r['title']}\n   {r['url']}" + (f"\n   {r['snippet']}" if r["snippet"] else "")
+                                     for i, r in enumerate(res["results"], 1)]
+                            result_text = (f"[web_search ({res['backend']}): {len(res['results'])} results for {query!r}]\n"
+                                           + "\n".join(lines) if lines else f"[web_search ({res['backend']}): no results for {query!r} — try different words]")
+                        else:
+                            result_text = f"[web_search failed: {res.get('error')}]"
+                    except Exception as exc:
+                        result_text = f"[web_search error: {exc}]"
+                elif name == "fetch_url":
+                    try:
+                        res = await websearch.fetch_page(str(arguments.get("url") or ""))
+                        if res.get("ok"):
+                            result_text = (f"[fetch_url: {res.get('title') or res['url']}]\n{res['text']}"
+                                           + ("\n[truncated]" if len(res["text"]) >= 20000 else ""))
+                        else:
+                            result_text = f"[fetch_url failed: {res.get('error')}]"
+                    except Exception as exc:
+                        result_text = f"[fetch_url error: {exc}]"
+                elif name == "get_datetime":
+                    import datetime as _dt
+                    now = _dt.datetime.now().astimezone()  # the OS clock, tz-aware
+                    result_text = (
+                        f"[OS clock] {now.strftime('%A, %d %B %Y %H:%M:%S')} "
+                        f"{now.strftime('%z')} ({now.tzinfo})\n"
+                        f"ISO: {now.isoformat()}\nepoch: {int(now.timestamp())}"
+                    )
                 elif name in ("ws_ls", "ws_read", "ws_write", "ws_edit", "ws_mkdir", "ws_cd"):
                     try:
                         if name == "ws_ls":

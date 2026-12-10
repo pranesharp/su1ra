@@ -159,6 +159,7 @@ export default function App() {
   const [provider, setProvider] = useState('ollama')
   const [compat, setCompat] = useState({ baseUrl: '', apiKeySet: false, maxTokens: 0 })
   const [launchProfiles, setLaunchProfiles] = useState([])
+  const [websearch, setWebsearch] = useState({ api: 'searxng', searxngUrl: '', braveKeySet: false })
   const [launchMsg, setLaunchMsg] = useState('')
   const [nudge, setNudge] = useState(null) // {content} — /build suggestion
   const [purgeArmed, setPurgeArmed] = useState(false) // /purge confirm banner
@@ -507,6 +508,11 @@ export default function App() {
         maxTokens: settingsRes.compat_max_tokens || 0,
       })
       setLaunchProfiles(Array.isArray(settingsRes.launch_profiles) ? settingsRes.launch_profiles : [])
+      setWebsearch({
+        api: settingsRes.websearch_api || 'searxng',
+        searxngUrl: settingsRes.websearch_searxng_url || '',
+        braveKeySet: settingsRes.websearch_brave_key_set === true,
+      })
       setEngineVulkan(settingsRes.engine_vulkan === true)
       setEngineIgpu(settingsRes.engine_igpu === true)
       setCasualSysp(settingsRes.default_system_prompt_casual || '')
@@ -1959,7 +1965,7 @@ export default function App() {
     if (updated) setConversations((prev) => prev.map((c) => (c.id === activeId ? updated : c)))
   }
 
-  async function saveSettings({ ollamaUrl, systemPrompt, systemPromptScope, temperature, contextLength, accent: newAccent, sandboxTools: sandboxPref, sandboxBackend: sandboxBackendPref, loadoutCasualModel, loadoutCodeModel, loadoutCasualCtx, loadoutCodeCtx, loadoutCasualThink, loadoutCodeThink, bgBrightness: newBrightness, bgContrast: newContrast, engine: newEngine, engineVulkan: vulkanPref, engineIgpu: igpuPref, workspaceRoot, activeProject, provider: newProvider, compatBaseUrl: newCompatUrl, compatApiKey: newCompatKey, compatMaxTokens: newCompatMax, launchProfiles: launchProfilesPref }) {
+  async function saveSettings({ ollamaUrl, systemPrompt, systemPromptScope, temperature, contextLength, accent: newAccent, sandboxTools: sandboxPref, sandboxBackend: sandboxBackendPref, loadoutCasualModel, loadoutCodeModel, loadoutCasualCtx, loadoutCodeCtx, loadoutCasualThink, loadoutCodeThink, bgBrightness: newBrightness, bgContrast: newContrast, engine: newEngine, engineVulkan: vulkanPref, engineIgpu: igpuPref, workspaceRoot, activeProject, provider: newProvider, compatBaseUrl: newCompatUrl, compatApiKey: newCompatKey, compatMaxTokens: newCompatMax, launchProfiles: launchProfilesPref, websearchApi: newWsApi, websearchSearxngUrl: newSearxUrl, websearchBraveKey: newBraveKey }) {
     // Autosaved on every change (no Save button) — stay open, skip invalid
     // mid-typing values instead of failing the whole patch.
     const url = (ollamaUrl || '').trim()
@@ -2002,12 +2008,19 @@ export default function App() {
       ...(newCompatKey ? { compat_api_key: newCompatKey } : {}),
       ...(newCompatMax === undefined || Number.isNaN(newCompatMax) ? {} : { compat_max_tokens: newCompatMax }),
       ...(launchProfilesPref === undefined ? {} : { launch_profiles: launchProfilesPref }),
+      ...(newWsApi === undefined ? {} : { websearch_api: newWsApi }),
+      ...(newSearxUrl === undefined || !newSearxUrl ? {} : { websearch_searxng_url: newSearxUrl }),
+      // write-only like compat_api_key: sent only when typed
+      ...(newBraveKey ? { websearch_brave_key: newBraveKey } : {}),
     })
     if (workspaceRoot !== undefined || activeProject !== undefined) {
       const s = await api.getSettings()
       setWorkspace({ root: s.workspace_root || '', project: s.active_project || '' })
     }
     if (newEngine !== undefined) setEngine(newEngine)
+    if (newWsApi !== undefined) setWebsearch((w) => ({ ...w, api: newWsApi }))
+    if (newSearxUrl !== undefined && newSearxUrl) setWebsearch((w) => ({ ...w, searxngUrl: newSearxUrl }))
+    if (newBraveKey) setWebsearch((w) => ({ ...w, braveKeySet: true }))
     if (newProvider !== undefined) {
       setProvider(newProvider)
       // the active engine changed: status (verb_caps, ok) and the model list
@@ -2260,6 +2273,9 @@ export default function App() {
             compatApiKeySet={compat.apiKeySet}
             compatMaxTokens={compat.maxTokens}
             launchProfiles={launchProfiles}
+            websearchApi={websearch.api}
+            websearchSearxngUrl={websearch.searxngUrl}
+            websearchBraveKeySet={websearch.braveKeySet}
             onLaunched={onCompatLaunched}
             onServerChanged={refreshStatus}
             accent={accent}
