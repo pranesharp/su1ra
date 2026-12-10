@@ -28,6 +28,7 @@ import httpx
 
 import launch_profiles
 import ollama
+import store
 
 from .base import Engine, HealthResult, ModelInfo
 
@@ -381,9 +382,24 @@ class OpenAICompat(Engine):
         except Exception:
             return []
 
-    async def capabilities(self, model_id: str):
+    async def capabilities(self, model_id: str, refresh: bool = False):
+                # user overrides win over the probe (the probe can false-negative on
+        # chatty models that answer the test in text instead of calling the
+        # tool — /caps tools on|off writes this from the console). Read
+        # BEFORE the cache check: an override set after a cached probe must
+        # still take effect on the next call.
+        try:
+            overrides = (json.loads(store.get_setting("cap_overrides") or "{}") or {}).get(model_id) or {}
+        except Exception:
+            overrides = {}
+        if refresh:
+            self._cap_cache.pop(model_id, None)
         if model_id in self._cap_cache:
-            return self._cap_cache[model_id]
+            caps = dict(self._cap_cache[model_id])
+            for k, v in overrides.items():
+                if k in caps and v is not None:
+                    caps[k] = v
+            return caps
         caps = {"tools": False, "thinking": False, "vision": False, "max_context": 0}
         dummy_tool = [{
             "type": "function",
@@ -401,9 +417,16 @@ class OpenAICompat(Engine):
                         headers={**self._auth_headers(), **self.extra_headers},
                         json={
                             "model": model_id,
-                            "messages": [{"role": "user", "content": "hi"}],
+                            # explicit instruction + real budget: a chatty
+                            # model answering "hi" in text (or a thinker
+                            # burning 16 tokens on reasoning first) used to
+                            # score as toolless and stayed cached that way
+                            "messages": [
+                                {"role": "system", "content": "You are being tested for tool support. Call the su1ra_probe tool now — do not reply in words."},
+                                {"role": "user", "content": "hi"},
+                            ],
                             "stream": True,
-                            "max_tokens": 16,
+                            "max_tokens": 64,
                             **({"tools": dummy_tool} if offer_tools else {}),
                         },
                     )
@@ -444,6 +467,9 @@ class OpenAICompat(Engine):
                         caps["max_context"] = ctx
         except Exception:
             pass
+        for k, v in overrides.items():  # user override > probe (None = probe wins)
+            if k in caps and v is not None:
+                caps[k] = v
         self._cap_cache[model_id] = caps
         return caps
 

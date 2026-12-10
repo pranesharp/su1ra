@@ -2502,3 +2502,30 @@ written this session; all nine in `report/` pass; frontend builds clean.
   Model-dependence is inherent (a template that ignores enable_thinking
   can't be suppressed over the wire) — best-effort by design, same class
   of honesty as the v2 spec's "where the engine honors it".
+
+## HOTFIX 4 (2026-12-11): the screenshot — model says "I don't have a sandbox" in casual
+- User screenshot: casual chat, model denies having a python sandbox or
+  document reading. Not the model lying: the CAPABILITY PROBE false-
+  negatived and cached it. Old probe: bare "hi" + max_tokens 16 + expects
+  a tool_calls delta. Chatty models answer in text; thinkers burn 16
+  tokens on reasoning first; either way saw_tool_calls=False -> tools
+  False cached FOR THE ENGINE'S LIFETIME (registry caches instances) ->
+  casual route sends NO tools -> the model's denial is truthful.
+- Fixes:
+  1. Firm probe: system message "call the su1ra_probe tool now — do not
+     reply in words" + max_tokens 64.
+  2. User override: cap_overrides setting ({model: {tools/thinking/vision:
+     bool|null}}) — null = probe decides. Applied BEFORE the cache check
+     too (an override set after a cached probe takes effect on the next
+     call — the first version read it after the cache early-return and
+     never applied; harness caught it).
+  3. /api/model/caps?refresh=1 busts the probe cache; response now also
+     carries thinking/max_context/overridden.
+  4. Console command /caps: bare = fresh probe + report; `/caps tools
+     on|off` forces; `/caps tools clear` back to probe. That's the user-
+     facing answer to the screenshot.
+- Harness lessons (3 more): ChattyHandler needed Connection: close (parent
+  sends it; without it the client idles 30s per probe — the "hang"); the
+  route-level checks must sit AFTER TestClient exists; the null-override
+  expectation must model what the MOCK does (it always calls the probe
+  tool -> probe says True). 48 PASS in repro-engines-adapter.py.

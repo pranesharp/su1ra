@@ -246,6 +246,40 @@ health = asyncio.run(eng.health())
 check("health flags missing key", not health["ok"] and health["auth_ok"] is False)
 State.mode = "normal"
 
+# ---------- probe false-negative + override (the "model still denies tools" fix) ----------
+# chatty model: answers the probe in TEXT (no tool_calls) — such models
+# scored toolless and stayed cached that way; casual then sent no tools and
+# the model truthfully denied having a sandbox (user's screenshot)
+class ChattyHandler(Handler):
+    def do_POST(self):
+        if self.path.endswith("/chat/completions"):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Connection", "close")  # parent sends this too — without it the client idles to its 30s timeout
+            self.end_headers()
+            self._sse({"choices": [{"delta": {"content": "Hi! How can I help you today?"}}]})
+            self._sse({"choices": [{"delta": {}}], "usage": {"prompt_tokens": 4, "completion_tokens": 9}})
+            self._end()
+        else:
+            self.send_response(404); self.end_headers()
+
+    def log_message(self, *a): pass
+
+chatty = ThreadingHTTPServer(("127.0.0.1", 0), ChattyHandler)
+chatty_port = chatty.server_address[1]
+threading.Thread(target=chatty.serve_forever, daemon=True).start()
+chatty_eng = OpenAICompat(f"http://127.0.0.1:{chatty_port}/v1")
+chatty_caps = asyncio.run(chatty_eng.capabilities("chatty-model"))
+check("chatty model probed honestly (no tool call made -> tools False, not cached lies)",
+      chatty_caps["tools"] is False, str(chatty_caps))
+# ...the escape hatch: the USER can override it. Override wins over probe:
+store.set_setting("cap_overrides", json.dumps({"chatty-model": {"tools": True}}))
+caps2 = asyncio.run(chatty_eng.capabilities("chatty-model"))
+check("override wins: tools forced TRUE despite text-only probe", caps2["tools"] is True)
+store.set_setting("cap_overrides", json.dumps({}))
+caps3 = asyncio.run(chatty_eng.capabilities("chatty-model", refresh=True))
+check("refresh=1 re-probes (cache busted)", caps3["tools"] is False)
+
 caps = asyncio.run(eng.capabilities("inkling-2-mini"))
 check("capability probe sees thinking+tools", caps["tools"] is True and caps["thinking"] is True, str(caps))
 
@@ -271,7 +305,7 @@ check("GET /api/models via compat", [m["name"] for m in r.json()["models"]] == [
 r = client.get("/api/status")
 check("GET /api/status via compat", r.json().get("ok") is True)
 r = client.get("/api/model/caps?model=inkling-2-mini")
-check("GET /api/model/caps via compat", r.json() == {"tools": True, "vision": False}, str(r.json()))
+check("GET /api/model/caps via compat", r.json()["tools"] is True and r.json()["vision"] is False, str(r.json()))
 r = client.get("/api/model/ctx?model=inkling-2-mini")
 check("GET /api/model/ctx via compat (no /props -> 0)", r.json() == {"context_length": 0})
 
@@ -290,6 +324,17 @@ title = asyncio.run(one_shot_text("inkling-2-mini", [{"role": "user", "content":
 check("one_shot_text strips thinking", title == "Hello world", repr(title))
 
 # per-chat provider pins the chat to the mock even with global=ollama
+# route-level: /api/model/caps reflects override + refresh param
+store.set_setting("cap_overrides", json.dumps({"m": {"tools": True}}))
+r = client.get("/api/model/caps?model=m")
+check("caps route: override visible", r.json().get("tools") is True and r.json().get("overridden", {}).get("tools") is True, r.text[:120])
+r = client.patch("/api/settings", json={"cap_overrides": {"m": {"tools": None, "thinking": True}}})
+check("PATCH cap_overrides accepted (null = probe wins)", r.status_code == 200)
+r = client.get("/api/model/caps?model=m&refresh=true")
+check("caps route: null tools -> probe decides (mock calls the probe tool -> True), thinking override kept",
+      r.json().get("tools") is True and r.json().get("overridden", {}).get("thinking") is True, r.text[:140])
+store.set_setting("cap_overrides", "{}")
+
 client.patch("/api/settings", json={"provider": "ollama"})
 store.update_conversation(cid, provider="openai_compat", provider_base_url=MOCK)
 r = client.post("/api/chat", json={"conversation_id": cid, "content": "again", "model": "inkling-2-mini"})

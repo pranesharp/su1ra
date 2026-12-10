@@ -28,6 +28,7 @@ const COMMANDS = [
   { cmd: '/logsave', desc: 'save this chat log to <workspace>/su1ra-logs/ — /logsave [md|json|txt] (default md, thinking kept as a highlighted quote)' },
   { cmd: '/think', desc: 'thinking ladder — /think off|low|med|high|ultra (this chat, persisted) · bare /think shows all levels' },
   { cmd: '/rename', desc: 'name the current chat — /rename <title> · a manual name is never overwritten by auto-title' },
+  { cmd: '/caps', desc: 'probe this model\'s capabilities — /caps tools on|off forces tools when the probe is wrong' },
   { cmd: '/build', desc: 'toggle build mode — switches to the build loadout model/ctx, unloads the casual model; /build <msg> arms one message' },
   { cmd: '/casual', desc: 'switch to casual mode — everyday chat model, unloads the build model, tools off' },
   { cmd: '/modes', desc: 'show current mode — casual/build plus model, ctx, think, tools' },
@@ -957,6 +958,38 @@ export default function App() {
         setMessages([])
         pushSystem(`${echo}\n\n// nothing to clear — no chat open`)
       }
+      return
+    }
+
+    if (cmd === '/caps') {
+      // capability probe inspector + escape hatch: the probe can false-
+      // negative on chatty models (they answer the test in text instead of
+      // calling the tool, get marked toolless, then correctly deny having
+      // a sandbox). /caps re-probes; /caps tools on|off forces it.
+      if (!selectedModel) {
+        pushSystem(`${echo}\n\n// no model selected`)
+        return
+      }
+      const sub = (arg.trim().split(/\s+/)[0] || '').toLowerCase()
+      const rest = arg.trim().split(/\s+/).slice(1).join(' ').toLowerCase()
+      if (sub === 'tools' && ['on', 'off'].includes(rest)) {
+        const cur = await api.getModelCaps(selectedModel).catch(() => null)
+        const merged = { ...(cur?.overridden || {}), tools: rest === 'on' }
+        await api.saveSettings({ cap_overrides: { [selectedModel]: merged } })
+        pushSystem(`${echo}\n\n// ${selectedModel}: tools forced ${rest.toUpperCase()} (override — survives re-probes). /caps to re-probe, /caps tools clear to let the probe decide`)
+        return
+      }
+      if (sub === 'tools' && rest === 'clear') {
+        await api.saveSettings({ cap_overrides: { [selectedModel]: {} } })
+        pushSystem(`${echo}\n\n// ${selectedModel}: override cleared — probe decides again`)
+        return
+      }
+      const c = await api.getModelCaps(selectedModel, true).catch((e) => ({ error: e.message }))
+      if (c.error) {
+        pushSystem(`${echo}\n\n// caps probe failed: ${c.error}`)
+        return
+      }
+      pushSystem(`${echo}\n\n// caps for ${selectedModel} (fresh probe):\n//   tools: ${c.tools ? 'yes' : 'NO — the model never called the probe tool'}\n//   thinking: ${c.thinking ? 'yes' : 'no'}\n//   vision: ${c.vision ? 'yes' : 'no'}${c.max_context ? `\n//   ctx: ${c.max_context}` : ''}${Object.keys(c.overridden || {}).length ? `\n//   overridden: ${JSON.stringify(c.overridden)}` : ''}\n// if tools says NO but the model does support tools: /caps tools on`)
       return
     }
 

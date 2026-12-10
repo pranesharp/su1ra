@@ -28,7 +28,7 @@ class OllamaNative(Engine):
             for m in models
         ]
 
-    async def capabilities(self, model_id: str):
+    async def capabilities(self, model_id: str, refresh: bool = False):
         tools = await ollama.model_supports_tools(model_id)
         vision = await ollama.model_supports_vision(model_id)
         thinking = await ollama.model_supports_think(model_id)

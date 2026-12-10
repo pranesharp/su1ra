@@ -1008,6 +1008,7 @@ class SettingsUpdate(BaseModel):
     compat_api_key: str | None = None
     compat_max_tokens: int | None = None
     launch_profiles: list | None = None
+    cap_overrides: dict | None = None
     workspace_root: str | None = None
     active_project: str | None = None
 
@@ -1077,10 +1078,18 @@ INLINE_DOC_CHARS = 8000
 
 
 @app.get("/api/model/caps")
-async def model_caps(model: str):
-    """Capabilities the UI gates features on (vision -> show the [+] button)."""
-    caps = await engine_registry.get_engine().capabilities(model)
-    return {"tools": bool(caps.get("tools")), "vision": bool(caps.get("vision"))}
+async def model_caps(model: str, refresh: bool = False):
+    """Capabilities the UI gates features on (vision -> show the [+] button).
+    refresh=1 re-runs the probe (a false-negative is otherwise cached for
+    the app's lifetime)."""
+    caps = await engine_registry.get_engine().capabilities(model, refresh=refresh)
+    try:
+        overrides = (json.loads(store.get_setting("cap_overrides") or "{}") or {}).get(model) or {}
+    except Exception:
+        overrides = {}
+    return {"tools": bool(caps.get("tools")), "vision": bool(caps.get("vision")),
+            "thinking": bool(caps.get("thinking")), "max_context": caps.get("max_context") or 0,
+            "overridden": {k: v for k, v in overrides.items() if v is not None}}
 
 
 @app.post("/api/client-log")
@@ -2021,6 +2030,7 @@ async def update_settings(body: SettingsUpdate):
         and body.compat_api_key is None
         and body.compat_max_tokens is None
         and body.launch_profiles is None
+        and body.cap_overrides is None
         and body.workspace_root is None
         and body.active_project is None
     ):
@@ -2093,6 +2103,25 @@ async def update_settings(body: SettingsUpdate):
         store.set_setting("compat_api_key", body.compat_api_key.strip())
     if body.compat_max_tokens is not None:
         store.set_setting("compat_max_tokens", str(max(0, int(body.compat_max_tokens))))
+    if body.cap_overrides is not None:
+        # per-model capability overrides: {"<model>": {"tools": true|false,
+        # "thinking": ...}} — the escape hatch when the probe false-negatives
+        # on a model (chatty models answer the probe in text, get marked
+        # toolless, then correctly deny having a sandbox). null = probe wins.
+        clean = {}
+        for mdl, caps in (body.cap_overrides or {}).items():
+            if not isinstance(caps, dict):
+                raise HTTPException(422, "cap_overrides values must be objects")
+            entry = {}
+            for k in ("tools", "thinking", "vision"):
+                if k in caps and caps[k] is not None:
+                    entry[k] = bool(caps[k])
+            if entry:
+                clean[mdl.strip()] = entry
+        store.set_setting("cap_overrides", json.dumps(clean))
+        for eng in engine_registry._cache.values():
+            if hasattr(eng, "_cap_cache"):
+                eng._cap_cache.clear()  # overrides take effect at once
     if body.launch_profiles is not None:
         # custom launch profiles: [{name, command, cwd?, url?}] — the GUI's
         # "start my server" buttons. Names unique; command required.

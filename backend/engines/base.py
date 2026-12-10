@@ -77,7 +77,7 @@ class Engine(ABC):
         ...
 
     @abstractmethod
-    async def capabilities(self, model_id: str) -> Capabilities:
+    async def capabilities(self, model_id: str, refresh: bool = False) -> Capabilities:
         ...
 
     @abstractmethod

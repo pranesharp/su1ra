@@ -90,7 +90,7 @@ export const ejectServer = () => sendJSON('/api/eject', 'POST')
 
 export const getGpu = () => getJSON('/api/gpu')
 
-export const getModelCaps = (model) => getJSON(`/api/model/caps?model=${encodeURIComponent(model)}`)
+export const getModelCaps = (model, refresh = false) => getJSON(`/api/model/caps?model=${encodeURIComponent(model)}${refresh ? '&refresh=true' : ''}`)
 
 export const attachmentUrl = (id) => `/api/attachments/${id}`
 
