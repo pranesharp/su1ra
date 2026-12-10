@@ -248,8 +248,11 @@ def launch(profile, gguf=None, ctx=8192, port=None, name=None, command=None, cwd
                 gguf = ggufs[0]
             port = _free_port(port or 8080)
             # if something ALREADY answers on that port, adopt it — a second
-            # spawn would just fight it (and drift the port)
-            adopted = _run(_probe(url=f"http://127.0.0.1:{port}/v1", timeout_s=2, first_contact_s=0))
+            # spawn would just fight it (and drift the port). _probe is
+            # SYNC (it runs the async health() itself per attempt) — never
+            # wrap it in _run(): asyncio.run(dict) is the exact TypeError
+            # a user sees as "a coroutine or an awaitable is required".
+            adopted = _probe(url=f"http://127.0.0.1:{port}/v1", timeout_s=2, first_contact_s=0)
             if adopted.get("ok"):
                 return {"ok": True, "url": f"http://127.0.0.1:{port}/v1", "profile": "llamacpp",
                         "adopted": True, "log": str(_log_path("llamacpp")), "health": adopted,

@@ -2461,3 +2461,25 @@ written this session; all nine in `report/` pass; frontend builds clean.
   PASS (no Linux regression). Full-os.name sim is NOT feasible from Linux
   (flipping os.name breaks sysconfig/_winapi) — the scoped sim + AST check
   is the proof; final proof is the user's next Windows pull.
+
+## HOTFIX 2 (2026-12-11): [ start llama-server ] → "TypeError: An asyncio.Future, a coroutine or an awaitable is required"
+- User hit it on every llamacpp launch click after the restart-fix round.
+- Root cause: MINE again — the adopt-if-answering probe I added in the
+  restart fix was `_run(_probe(...))`, but `_probe` is a PLAIN function
+  (it runs the async health() itself per attempt); `_run` got a dict and
+  `asyncio.run(dict)` raised exactly the user's error. It fired on EVERY
+  llamacpp launch (the adopt probe runs before spawn, unconditionally).
+  The user's successful Inkling run predated this line; the harness missed
+  it because its launch tests use the custom-profile path (probe called
+  directly), never the llamacpp-only adopt line.
+- Fix: `_probe(...)` called directly (launch() already runs in a worker
+  thread via asyncio.to_thread — blocking is correct; `_run` is only for
+  the coroutine inside _probe). Audited every _run call site: only
+  `_run(eng.health())` (a real coroutine) remains.
+- Verified: reproduced the EXACT error text first (lp._run(lp._probe(...))
+  against a dead port), then post-fix: full llamacpp launch through the
+  route end-to-end (monkeypatched _spawn, no real server) → ok + pid;
+  adopt path (probe says ok) → adopted=True, spawn asserted never called;
+  `grep _run(_probe` → gone. Harness grew 4 regression checks (30 PASS
+  total). Lesson recorded: the harness must exercise the LLAMACPP launch
+  path, not just custom profiles — the bug lived only there.

@@ -12,6 +12,7 @@ import json
 import os
 import sys
 import tempfile
+from pathlib import Path
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -108,6 +109,43 @@ check("slow loader: note tells the user to wait//re-probe", "loading" in (j.get(
 r = client.get("/api/settings")
 check("slow loader: url STILL auto-saved (the actual bug fix)", r.json().get("compat_base_url") == j.get("url"))
 
+# ---- THE USER'S TypeError (hotfix regression): adopt probe is sync ----
+# _probe is a plain function; wrapping it in _run() -> asyncio.run(dict)
+# -> "TypeError: An asyncio.Future, a coroutine or an awaitable is required"
+# — the EXACT error on every [ start llama-server ] click after the
+# restart-fix round. Regression: the full llamacpp launch path must run
+# end-to-end without raising it.
+GGUF_T = Path(TMP) / "inkling-2-mini.gguf"; GGUF_T.write_bytes(b"fake")
+store.set_setting("launch_llamacpp_gguf", str(GGUF_T))
+check("last-gguf setting round-trip", store.get_setting("launch_llamacpp_gguf") == str(GGUF_T))
+# no real spawn in tests: fake the process handle; _probe runs against a
+# dead port and returns not-ok after the contact window (~10s) — the point
+# is the path executes without the TypeError
+class _FakeProc:
+    pid = 424242
+    def poll(self): return None
+real_spawn = lp._spawn
+lp._spawn = lambda *a, **k: _FakeProc()
+r = client.post("/api/provider/launch", json={"profile": "llamacpp", "gguf": str(GGUF_T)})
+j = r.json()
+lp._spawn = real_spawn
+check("llamacpp launch end-to-end (no TypeError)", r.status_code == 200 and j.get("ok") is True, str(j.get("error"))[:140])
+check("llamacpp spawned via the normal path", j.get("pid") == 424242, str(j)[:160])
+# and _run/_probe misuse is gone from the module: _run only ever gets coroutines
+import inspect
+src_launch = inspect.getsource(lp.launch)
+check("no _run(_probe( left in launch()", "_run(_probe(" not in src_launch)
+
+# adopt path itself: monkeypatch _probe to report ok -> returns adopted, no spawn
+real_probe, real_spawn = lp._probe, lp._spawn
+lp._probe = lambda url, timeout_s=20, first_contact_s=10: {"ok": True, "models": ["already-there"]}
+lp._spawn = lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not spawn when adopting"))
+r = client.post("/api/provider/launch", json={"profile": "llamacpp", "gguf": str(GGUF_T)})
+j = r.json()
+lp._probe, lp._spawn = real_probe, real_spawn
+check("adopt path: already-answering port -> adopted, no second spawn", j.get("adopted") is True and "already running" in (j.get("note") or ""), str(j)[:140])
+
+
 # ---- /eject stops what su1ra started (both) ----
 r = client.post("/api/eject")
 j = r.json()
@@ -179,9 +217,6 @@ check("foreign pid left alive", lp2._reclaim_stale("llamacpp") is False and p_fo
 p_foreign.kill(); p_foreign.wait()
 pidfile.unlink(missing_ok=True)
 
-# last-gguf memory: launch('llamacpp') with no gguf uses launch_llamacpp_gguf
-# (no real llama-server spawn here — just assert the setting is what launch reads)
-check("last gguf setting read for one-click", store.get_setting("launch_llamacpp_gguf") == str(GGUF))
 
 shutil.rmtree(TMP2, ignore_errors=True)
 print(f"\n{'ALL PASS' if not fails else f'{len(fails)} FAIL: {fails}'}")
