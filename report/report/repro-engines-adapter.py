@@ -32,9 +32,11 @@ def check(name, cond, extra=""):
 # ---------- mock OpenAI-compatible server ----------
 
 class State:
-    mode = "normal"      # normal | tools | think_tags | busy | auth
+    mode = "normal"      # normal | tools | think_tags | busy | auth | reject_kwargs
     busy_seen = 0
     last_auth = None
+    last_body = None
+    kwargs_rejects = 0
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -88,7 +90,19 @@ class Handler(BaseHTTPRequestHandler):
             return
         length = int(self.headers.get("Content-Length") or 0)
         req = json.loads(self.rfile.read(length) or b"{}") if length else {}
+        State.last_body = req  # payload assertions (think-off suppression etc.)
         if self.path.endswith("/chat/completions"):
+            if State.mode == "reject_kwargs":
+                if req.get("chat_template_kwargs") and State.kwargs_rejects < 1:
+                    State.kwargs_rejects += 1
+                    self.send_response(400)
+                    self.send_header("Content-Type", "application/json")
+                    body = b'{"error": {"message": "Unrecognized request argument: chat_template_kwargs"}}'
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                # second attempt: kwargs stripped -> serve normally
             if State.mode == "busy":
                 State.busy_seen += 1
                 if State.busy_seen <= 2:
@@ -173,6 +187,32 @@ import asyncio
 deltas = asyncio.run(collect(eng.stream_chat("inkling-2-mini", [{"role": "user", "content": "hi"}])))
 text = "".join(c.get("delta", "") for c in deltas if "delta" in c)
 check("reasoning_content -> <think> wrapped", text.startswith("<think>\nthink bits ") and "\n</think>\n\n" in text, repr(text[:60]))
+
+# ---------- /think off on the compat wire (user report: model still reasoned) ----------
+deltas = asyncio.run(collect(eng.stream_chat("m", [{"role": "user", "content": "hi"}], think="off")))
+b = State.last_body or {}
+check("think=off -> chat_template_kwargs.enable_thinking false on the wire",
+      b.get("chat_template_kwargs", {}).get("enable_thinking") is False, str(b.get("chat_template_kwargs")))
+check("think=off -> no reasoning_effort sent", "reasoning_effort" not in b)
+deltas = asyncio.run(collect(eng.stream_chat("m", [{"role": "user", "content": "hi"}], think=False)))
+b = State.last_body or {}
+check("think=False (bool) -> same suppression", b.get("chat_template_kwargs", {}).get("enable_thinking") is False)
+deltas = asyncio.run(collect(eng.stream_chat("m", [{"role": "user", "content": "hi"}], think="low")))
+b = State.last_body or {}
+check("think=low -> reasoning_effort, no kwargs", b.get("reasoning_effort") == "low" and "chat_template_kwargs" not in b)
+deltas = asyncio.run(collect(eng.stream_chat("m", [{"role": "user", "content": "hi"}], think=None)))
+b = State.last_body or {}
+check("think=None (auto) -> neither field", "reasoning_effort" not in b and "chat_template_kwargs" not in b)
+
+# strict server (real OpenAI) 400s the unknown kwarg -> stripped + retried
+State.mode = "reject_kwargs"
+State.kwargs_rejects = 0
+deltas = asyncio.run(collect(eng.stream_chat("m", [{"role": "user", "content": "hi"}], think="off")))
+b = State.last_body or {}
+check("server rejects the kwarg -> retried WITHOUT it, stream still completes",
+      State.kwargs_rejects == 1 and "chat_template_kwargs" not in b and any(c.get("delta") for c in deltas),
+      f"rejects={State.kwargs_rejects}")
+State.mode = "normal"
 stats = next((c["stats"] for c in deltas if "stats" in c), None)
 check("stats: usage tokens mapped", stats and stats["prompt_tokens"] == 12 and stats["eval_count"] == 7, str(stats))
 check("stats: ttft measured, num_ctx n/a(0)", stats and isinstance(stats["ttft"], float) and stats["num_ctx"] == 0)

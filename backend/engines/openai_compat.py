@@ -174,6 +174,13 @@ class OpenAICompat(Engine):
         effort = str(think).strip().lower() if think is not None else ""
         if effort in ("low", "medium", "high"):
             body["reasoning_effort"] = effort  # honored where the server supports it
+        elif think is False or effort in ("off", "false", "0"):
+            # /think off: no reasoning_effort equivalent to "off" on the
+            # OpenAI wire — the suppression mechanism is the chat-template
+            # kwarg (llama.cpp/vLLM honor it for Qwen3-family templates;
+            # a server that doesn't know it either ignores the field or
+            # 400s, which the retry below strips and retries without)
+            body["chat_template_kwargs"] = {"enable_thinking": False}
         if tools:
             body["tools"] = tools
 
@@ -191,6 +198,9 @@ class OpenAICompat(Engine):
                             peek = (await resp.aread()).decode(errors="replace")[:300]
                             if "stream_options" in peek and attempt < 2:
                                 body.pop("stream_options")  # server rejects include_usage
+                                continue
+                            if ("chat_template_kwargs" in peek or "enable_thinking" in peek) and attempt < 2:
+                                body.pop("chat_template_kwargs", None)  # server rejects think-off
                                 continue
                             yield {"error": self._request_error(400, peek)}
                             return

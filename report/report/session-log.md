@@ -2483,3 +2483,22 @@ written this session; all nine in `report/` pass; frontend builds clean.
   `grep _run(_probe` → gone. Harness grew 4 regression checks (30 PASS
   total). Lesson recorded: the harness must exercise the LLAMACPP launch
   path, not just custom profiles — the bug lived only there.
+
+## HOTFIX 3 (2026-12-11): /think off ignored on the openai-compat path
+- User: "/think off, the model still reasons?" — NOT the model. The compat
+  adapter mapped only low/medium/high -> reasoning_effort; "off" mapped to
+  NOTHING, so no suppression ever reached the wire and the server ran its
+  default (reasoning models reason). /think off worked on Ollama native
+  (think:false) and was a silent no-op on every /v1 server.
+- Fix: think off/False -> chat_template_kwargs {"enable_thinking": false}
+  on the wire (llama.cpp/vLLM honor it for Qwen3-family templates — Inkling
+  is Qwen-based); strict servers (real OpenAI) that 400 the unknown field
+  get the established stream_options treatment: pop + retry, stream still
+  completes. think=None/auto stays server-default. reasoning_effort and
+  the kwarg are mutually exclusive by intent.
+- Verified in repro-engines-adapter.py (6 new checks): off -> kwarg on
+  wire + no effort; False -> same; low -> effort, no kwarg; None ->
+  neither; reject_kwargs mock -> 1 reject, retry without kwarg, stream OK.
+  Model-dependence is inherent (a template that ignores enable_thinking
+  can't be suppressed over the wire) — best-effort by design, same class
+  of honesty as the v2 spec's "where the engine honors it".
