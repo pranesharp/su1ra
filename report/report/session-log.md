@@ -2560,3 +2560,37 @@ written this session; all nine in `report/` pass; frontend builds clean.
   loopback-with-lifted-blocks beats resolver games.
 - NOT yet exercised against real searxng/brave — first live query is the
   real test (same as the llama.cpp installer).
+
+## HOTFIX 4 (2026-12-11): "no web search tools" / model reason-then-stops (user's UCL ask)
+- User pasted the model's reasoning: it truthfully reported having only
+  "thinking and run_python" (run_python was PHANTOM — from the guidance
+  line) and no web search, then ended its turn after thinking with no
+  answer at all. Three product defects, all mine:
+  1. llama-server launched WITHOUT --jinja → llama.cpp silently drops the
+     tools array → capability probe sees no tool calls → model cached
+     toolless → casual armed nothing. Fix: "--jinja" in the launch cmd
+     (launch_profiles.py, REQUIRED for tools + chat_template_kwargs).
+  2. Casual guidance line named tools UNCONDITIONALLY ("you have
+     run_python...") even when none were armed → model trusted the prompt
+     over the empty tools array. Fix: the line is now generated from the
+     ARMED set (per-tool clauses) + "call web_search FIRST for live info".
+  3. Turn that ends after thinking with no answer and no tool calls =
+     dead air. Fix: one-shot continuation nudge ([system note ... reply
+     now, no more thinking]) before giving up (nudge_used flag).
+- ALSO: the crash that killed the first verification run left a paren
+  mismatch in the nudge block (SyntaxError — backend would not boot).
+  Caught by py_compile after the session crash; fixed. LESSON: after any
+  crash-interrupted edit, py_compile before trusting the tree.
+- VERIFICATION STATUS: py_compile OK on main/launch_profiles/websearch;
+  greps confirm --jinja, armed-set guidance, nudge flag. The TestClient
+  harness run is DEFERRED — the user's Hyprland session crashed 3x around
+  harness runs; coredumps show abacusai-desktop (Electron) SIGBUS FIRST
+  both times (chrome_crashpad, swaync collateral), kernel log clean, and
+  the crashing runs died at import (tiny process, SyntaxError) — so the
+  harness is likely NOT the trigger; the AbacusAI desktop app + Xe iGPU
+  driver (experimental, "bug reports may be ignored") is the suspect.
+  Awaiting the user's start-hyprland TTY output + dmesg; harness runs
+  resume only on a stable session.
+- MACHINE: ollama COMPLETELY removed (service masked-deleted, binary,
+  /usr/share/ollama models, ollama user/group, ~/.ollama, journal
+  vacuumed to 200M). su1ra runs openai_compat @ 127.0.0.1:8080 only.

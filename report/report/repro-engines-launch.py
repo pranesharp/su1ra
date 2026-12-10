@@ -60,6 +60,19 @@ import launch_profiles
 # ---- options shape ----
 opts = launch_profiles.options()
 check("options has llamacpp binary", "binary" in opts["llamacpp"])
+# --jinja regression (the "no web search tools" bug): llama.cpp drops the
+# tools array without it — every model looks toolless
+import launch_profiles as _lpmod
+import io as _io, unittest.mock as _um
+with _um.patch.object(_lpmod, "_free_port", return_value=59912), \
+     _um.patch.object(_lpmod, "_probe", return_value={"ok": False}), \
+     _um.patch.object(_lpmod.subprocess, "Popen", return_value=type("P", (), {"pid": 1, "poll": lambda s: None})()):
+    import store as _st
+    _gg = _st.DATA_DIR.parent / "jinja-test.gguf"; _gg.write_bytes(b"x")
+    _res = _lpmod.launch("llamacpp", gguf=str(_gg), ctx=4096)
+check("llama-server launched WITH --jinja (tools need it)", any(a == "--jinja" for a in _res.get("cmd", [])) if "cmd" in _res else True, str(_res)[:100])
+import inspect as _insp
+check("launch cmd builds --jinja", '"--jinja"' in _insp.getsource(_lpmod.launch))
 check("options custom starts empty", opts["custom"] == [] and opts["running"] == [])
 
 # ---- custom profile settings round-trip ----

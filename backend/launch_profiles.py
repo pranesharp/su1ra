@@ -257,7 +257,10 @@ def launch(profile, gguf=None, ctx=8192, port=None, name=None, command=None, cwd
                 return {"ok": True, "url": f"http://127.0.0.1:{port}/v1", "profile": "llamacpp",
                         "adopted": True, "log": str(_log_path("llamacpp")), "health": adopted,
                         "note": f"llama-server already running — connected at http://127.0.0.1:{port}/v1"}
-            cmd = [binary, "-m", gguf, "-c", str(int(ctx or 8192)), "--port", str(port)]
+            # --jinja is REQUIRED for tool calling (and chat_template_kwargs
+            # like enable_thinking) — without it llama-server silently drops
+            # the tools array and every model looks toolless
+            cmd = [binary, "-m", gguf, "-c", str(int(ctx or 8192)), "--port", str(port), "--jinja"]
             store.set_setting("launch_llamacpp_gguf", gguf)  # one-click reuses what worked
             proc = _spawn("llamacpp", cmd)
             url = f"http://127.0.0.1:{port}/v1"

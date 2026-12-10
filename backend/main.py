@@ -2569,18 +2569,28 @@ async def chat(body: ChatRequest):
     else:
         sys_prompt = per_chat or (store.get_setting("default_system_prompt_casual") or "")
         if tools:
-            # casual tool guidance: compute in the sandbox, never guess
-            # numbers; deliverables still belong to build mode
+            # casual tool guidance — generated FROM the armed set so it can
+            # never name a tool the model doesn't actually have (a phantom
+            # "you have run_python" made the model trust the prompt over an
+            # empty tools array and plan calls it could never make)
+            armed = {t["function"]["name"] for t in tools}
+            parts = []
+            if "run_python" in armed or "run_shell" in armed:
+                parts.append("run_python and run_shell (sandboxed — no access to the user's files or project)")
+            if "read_document" in armed:
+                parts.append("read_document for attached docs")
+            if "web_search" in armed:
+                parts.append("web_search + fetch_url for live web lookups (news, scores, prices, docs pages, anything past your training data)")
+            if "get_datetime" in armed:
+                parts.append("get_datetime for the current OS date/time")
             sys_prompt = (
                 sys_prompt + "\n\n" if sys_prompt.strip() else ""
             ) + (
-                "[tools: you have run_python and run_shell (sandboxed — no access to the "
-                "user's files or project), read_document for attached docs, web_search + "
-                "fetch_url for live web lookups (news, prices, docs pages, anything past "
-                "your training data), and get_datetime for the current OS date/time. For ANY "
-                "number you would otherwise compute in your head (math, statistics, unit "
+                f"[tools: {'; '.join(parts)}. For ANY number you would otherwise compute in your head (math, statistics, unit "
                 "conversions, date arithmetic, library availability), RUN IT and report "
                 "the printed result — estimated digits are a failure. If the user asks "
+                "for live information (scores, news, releases), call web_search FIRST — "
+                "never answer live questions from memory. If the user asks "
                 "for a FILE artifact (game, website, presentation, document, anything "
                 "saved to disk), tell them in one short line to switch to build mode — "
                 "file tools are not available here.]"
@@ -2729,6 +2739,7 @@ async def chat(body: ChatRequest):
     async def generator():
         yield json.dumps({"user_id": user_row["id"]}) + "\n"
         working = list(history)
+        nudge_used = False  # one empty-after-thinking continuation per turn
 
         for round_idx in range(MAX_TOOL_ROUNDS + 1):
             with_tools = round_idx < MAX_TOOL_ROUNDS
@@ -2785,6 +2796,20 @@ async def chat(body: ChatRequest):
                 save()
 
             if not pending_calls:
+                # a round that produced THINKING but no answer and no tool
+                # calls (small models burn the whole turn reasoning, then
+                # stop — the user sees "thinking …" and nothing else): nudge
+                # ONCE and let the loop run again. The assistant turn was
+                # already saved, so the nudge message just continues it.
+                if nudge_used is False and round_idx < MAX_TOOL_ROUNDS:
+                    nudge_used = True
+                    working.append({"role": "assistant", "content": text.strip()})
+                    working.append({"role": "user", "content": (
+                        "[system note — not from the user: your previous reply ended after "
+                        "the thinking block with NO answer. Reply to the user's last message "
+                        "now, in plain words, no more thinking]"
+                    )})
+                    continue
                 eval_count = stats["eval_count"] if stats else 0
                 yield json.dumps({"done": True, "eval_count": eval_count, "assistant_id": saved_id}) + "\n"
                 return
