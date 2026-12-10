@@ -2594,3 +2594,38 @@ written this session; all nine in `report/` pass; frontend builds clean.
 - MACHINE: ollama COMPLETELY removed (service masked-deleted, binary,
   /usr/share/ollama models, ollama user/group, ~/.ollama, journal
   vacuumed to 200M). su1ra runs openai_compat @ 127.0.0.1:8080 only.
+
+## SESSION CLOSE (2026-12-11 ~04:20) — state for the next session
+- ALL code fixes are COMMITTED + PUSHED through c95a870. Working tree at
+  close: ONE modified file, report/report/repro-engines-launch.py — the
+  harness-reorder that fixes its own sequencing bug (the new TypeError
+  regression checks ran while the slow-loader fake server was still in
+  lp._spawned, so the running-guard rightly refused; now placed AFTER
+  eject). THAT REORDERED HARNESS WAS NEVER RUN — session-crash interruption
+  again. First task next session: run it, expect ALL PASS (~30 checks),
+  then run the other 10 suites. Do NOT assume the fixes are wrong if it
+  fails — the fixes are compile-verified; the harness reorder is what's
+  untested.
+- THE CRASHES: 4x Hyprland session death. Fingerprint (coredumps + the
+  user's TTY photo): abacusai-desktop (Electron, the AI chat app) SIGBUS
+  FIRST every time, chrome_crashpad/swaync collateral, Hyprland exits
+  CODE 0 (clean — display pipeline gone), kernel log clean at crash time,
+  Xe display error "DSB 8 poll error" fired at boot. NOT the harness:
+  one crash happened during read-only journal checks, and the crashing
+  harness runs died at import (SyntaxError, tiny process). Leading theory:
+  long continuous GPU-composited streaming output in the Electron app on
+  the experimental Xe KMD driver (launcher logs print "MESA: warning ...
+  experimental with Xe KMD, bug reports may be ignored" every boot).
+  Mitigations to try next session: `--disable-gpu` on the desktop app;
+  pacman -Syu mesa/linux; report to Intel Xe tracker. The user's own plan:
+  fresh AI sessions to keep context short (this log + AGENTS.md carry the
+  state) — the fplan "README screenshots" item and this crash are the
+  standing reminders.
+- ollama: FULLY REMOVED from the machine (unit deleted, binary, models,
+  user, ~/.ollama, journal vacuumed). su1ra = openai_compat @ 127.0.0.1:8080.
+- Verification debt (next session, in order): 1. run reordered
+  repro-engines-launch.py 2. full 11-suite pass 3. LIVE tests: real
+  llama-server + Inkling via [ start llama-server ] (user manually
+  confirms each fix per their plan: tools visible in casual, /think off
+  honored, UCL-style ask triggers web_search, clock note present) 4. live
+  searxng query 5. rebuild Linux bundle (carries --jinja fix).

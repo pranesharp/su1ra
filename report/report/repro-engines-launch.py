@@ -123,17 +123,25 @@ r = client.get("/api/settings")
 check("slow loader: url STILL auto-saved (the actual bug fix)", r.json().get("compat_base_url") == j.get("url"))
 
 # ---- THE USER'S TypeError (hotfix regression): adopt probe is sync ----
+# placed AFTER the eject/cleanup section below (the slow fake server must
+# be stopped first — the running-guard rightly refuses otherwise). See the
+# block after "eject actually killed the process".
+
+
+# ---- /eject stops what su1ra started (both) ----
+r = client.post("/api/eject")
+j = r.json()
+check("eject stops launched profiles", j.get("ok") is True and "fake" in (j.get("stopped") or []) and "slow" in (j.get("stopped") or []), str(j))
+check("eject actually killed the process", launch_profiles.has_spawned() is False)
+
+# ---- THE USER'S TypeError (hotfix regression): adopt probe is sync ----
 # _probe is a plain function; wrapping it in _run() -> asyncio.run(dict)
 # -> "TypeError: An asyncio.Future, a coroutine or an awaitable is required"
 # — the EXACT error on every [ start llama-server ] click after the
-# restart-fix round. Regression: the full llamacpp launch path must run
-# end-to-end without raising it.
+# restart-fix round. Runs AFTER eject so the running-guard is clear.
 GGUF_T = Path(TMP) / "inkling-2-mini.gguf"; GGUF_T.write_bytes(b"fake")
 store.set_setting("launch_llamacpp_gguf", str(GGUF_T))
 check("last-gguf setting round-trip", store.get_setting("launch_llamacpp_gguf") == str(GGUF_T))
-# no real spawn in tests: fake the process handle; _probe runs against a
-# dead port and returns not-ok after the contact window (~10s) — the point
-# is the path executes without the TypeError
 class _FakeProc:
     pid = 424242
     def poll(self): return None
@@ -144,26 +152,15 @@ j = r.json()
 lp._spawn = real_spawn
 check("llamacpp launch end-to-end (no TypeError)", r.status_code == 200 and j.get("ok") is True, str(j.get("error"))[:140])
 check("llamacpp spawned via the normal path", j.get("pid") == 424242, str(j)[:160])
-# and _run/_probe misuse is gone from the module: _run only ever gets coroutines
 import inspect
-src_launch = inspect.getsource(lp.launch)
-check("no _run(_probe( left in launch()", "_run(_probe(" not in src_launch)
-
-# adopt path itself: monkeypatch _probe to report ok -> returns adopted, no spawn
-real_probe, real_spawn = lp._probe, lp._spawn
+check("no _run(_probe( left in launch()", "_run(_probe(" not in inspect.getsource(lp.launch))
+# adopt path: probe says the port already answers -> connect, never spawn
 lp._probe = lambda url, timeout_s=20, first_contact_s=10: {"ok": True, "models": ["already-there"]}
 lp._spawn = lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not spawn when adopting"))
 r = client.post("/api/provider/launch", json={"profile": "llamacpp", "gguf": str(GGUF_T)})
 j = r.json()
-lp._probe, lp._spawn = real_probe, real_spawn
+lp._probe, lp._spawn = orig_probe, real_spawn
 check("adopt path: already-answering port -> adopted, no second spawn", j.get("adopted") is True and "already running" in (j.get("note") or ""), str(j)[:140])
-
-
-# ---- /eject stops what su1ra started (both) ----
-r = client.post("/api/eject")
-j = r.json()
-check("eject stops launched profiles", j.get("ok") is True and "fake" in (j.get("stopped") or []) and "slow" in (j.get("stopped") or []), str(j))
-check("eject actually killed the process", launch_profiles.has_spawned() is False)
 
 caps = OpenAICompat("http://127.0.0.1:1").verb_caps()
 check("verb_caps: stop false after eject", caps["stop"] is False)
