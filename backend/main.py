@@ -21,7 +21,6 @@ import httpx
 
 import documents
 import doc_builders
-import ptyrunner
 import gpumon
 import ollama
 import ollama_setup
@@ -3067,6 +3066,11 @@ class EditorFileBody(BaseModel):
 # commands are typed by the human, keeping approval human-in-the-loop.
 TERM_SESSION = {}  # single session: { 'sess': PtySession }
 TERM_SHELL = (os.environ.get("SHELL") or "/bin/bash")
+# /term is a PTY feature — Windows has no pty module (the pre-existing
+# HAS_PTY discipline /api/run uses). There it answers 502 instead of
+# breaking the backend import (regression: a top-level `import ptyrunner`
+# killed every Windows boot with ModuleNotFoundError: termios).
+TERM_AVAILABLE = HAS_PTY
 
 
 class TermOpen(BaseModel):
@@ -3083,6 +3087,8 @@ class TermInput(BaseModel):
 
 @app.post("/api/term/open")
 async def term_open(body: TermOpen):
+    if not TERM_AVAILABLE:
+        raise HTTPException(502, "interactive shell (PTY) is not available on Windows — /term is POSIX-only for now")
     old = TERM_SESSION.pop("sess", None)
     if old is not None:
         old.close()  # one session per pane: a re-open replaces it

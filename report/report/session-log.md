@@ -2439,3 +2439,25 @@ written this session; all nine in `report/` pass; frontend builds clean.
   load/unload), richer launch-profile form (gpu layers, parallel slots)
 - README screenshots: still 2026-10-06 era
 - Windows installer rebuild on the Windows box + GitHub release upload
+
+## HOTFIX (2026-12-10, later): Windows fresh install — backend dead on boot
+- User ran a fresh install on a separate Windows box via launcher-win.bat:
+  frontend built fine, then `ModuleNotFoundError: No module named 'termios'`
+  from desktop.py's start_server thread → "[su1ra] backend never became
+  ready". Root cause: MINE — when wiring /term I hoisted `import ptyrunner`
+  to an unconditional top-level import in main.py (line 24); ptyrunner.py
+  line 2 is `import pty` (POSIX-only: tty/termios under it). The repo's
+  pre-existing discipline was `if os.name == "posix": import ptyrunner`
+  (line 38, with HAS_PTY + a legacy non-PTY fallback in /api/run) — my
+  import defeated that guard, so `from main import app` died on Windows.
+- Fix: top-level import removed (posix-guard at line 38 is the only
+  ptyrunner import — AST-verified); /term grew TERM_AVAILABLE = HAS_PTY and
+  term_open answers `502 — interactive shell (PTY) is not available on
+  Windows` instead of breaking the boot (same honest-degradation pattern
+  as /api/run).
+- Verified: repro script (sys.modules[pty/termios/tty] = None, i.e. the
+  exact ImportError Windows raises) → `from main import app` now succeeds;
+  term_open → 502 with the Windows line; full 10-harness POSIX suite ALL
+  PASS (no Linux regression). Full-os.name sim is NOT feasible from Linux
+  (flipping os.name breaks sysconfig/_winapi) — the scoped sim + AST check
+  is the proof; final proof is the user's next Windows pull.
