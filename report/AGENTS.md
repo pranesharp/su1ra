@@ -41,6 +41,19 @@ keep it current. (Rebuilt 2026-10-13 from git history + report/report/session-lo
   execution). Casual system prompt gains a compute-guidance line (run
   numbers, don't guess). The mode flag is product intent; the SANDBOX is
   the safety boundary. Harness: report/report/repro-casual-tools.py.
+- llama.cpp one-click installer (2026-12-10, user's hardware-table): when
+  the empty state has no llama-server, `[ install llama.cpp — <build> build ]`
+  appears (LlamaCppInstall.jsx, same streaming contract + retry bridge as
+  the Ollama installer; route POST /api/engine/install/llamacpp; module
+  backend/engine_installer.py). Build picked by detect_gpu(): NVIDIA ->
+  cuda on Windows / vulkan on Linux (no CUDA prebuilt asset there), Arc/
+  Radeon -> vulkan, iGPU with total RAM >= 8 GB (UMA ~= half => user's
+  4 GB threshold) -> vulkan, else cpu. Downloads the newest matching
+  release asset from ggml-org/llama.cpp into DATA_DIR/bin (find_llama_server
+  scans it), unpacks, chmod +x, runs `llama-server --version` as the gate.
+  gpumon sees nothing on xe-driver iGPUs -> _pci_gpus() sysfs/lspci fallback.
+  Harness: repro-engine-install.py (decision table + asset matching +
+  unpack flow; no network in tests).
 - Frontend (2026-12-10): /build nudge (artifact-y casual asks get a
   [ switch to /build & resend ] banner — NUDGE_RE in App.jsx, never fires
   on compute asks), /purge with a click-to-confirm banner (typed

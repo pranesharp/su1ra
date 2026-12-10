@@ -65,7 +65,8 @@ def find_llama_server():
     p = __import__("shutil").which("llama-server")
     if p:
         return p
-    for d in _LLAMACPP_DIRS:
+    # the app-installed binary first (engine_installer target dir)
+    for d in (store.DATA_DIR / "bin", *_LLAMACPP_DIRS):
         p = Path(d) / "llama-server"
         if p.is_file() and os.access(p, os.X_OK):
             return str(p)

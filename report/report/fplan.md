@@ -82,6 +82,12 @@ Living list — newest on top. Checked items move to `session-log.md` when built
 - [x] Browser pane fixes 2026-10-13 (late): result clicks load in the pane (pywebview nav handler replaced), Bing `ck/a` redirect unwrapping so `[ summarize page ]` works, compact `// summarize page: <title>` chat line, summarize works on a fresh start (no chat yet), pane divider drag no longer sticks + width clamp — details in `session-log.md`
 
 ## Next up (discussed 2026-12-10, not started)
+- [x] One-click llama.cpp installer — built 2026-12-10 (user's plan: detect
+      dGPU -> stack-specific build; no dGPU -> iGPU RAM >= 8 GB -> vulkan,
+      else cpu). engine_installer.py + /api/engine/install/llamacpp +
+      LlamaCppInstall.jsx. Harness repro-engine-install.py. Live-download
+      NOT yet exercised (GitHub API + a real asset fetch still untested —
+      first real install is the test).
 - [ ] launcher-win.bat rename-proofing (Linux twin fixed 2026-12-10: venv
       baked-in paths broke after the folder rename project 2 → project 2SUTRA;
       launcher now calls .venv/bin/python by explicit path. The .bat still

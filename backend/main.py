@@ -26,6 +26,7 @@ import gpumon
 import ollama
 import ollama_setup
 import launch_profiles
+import engine_installer
 from engines import registry as engine_registry
 import pptx_builder
 import puller
@@ -1712,8 +1713,41 @@ async def provider_test(body: ProviderTestRequest):
 @app.get("/api/provider/launch/options")
 async def provider_launch_options():
     """What the GUI can start right now: detected binaries, GGUFs, saved
-    custom profiles, and what su1ra itself has running."""
-    return launch_profiles.options()
+    custom profiles, and what su1ra itself has running. Also carries the
+    llama.cpp install plan (pick_build) when the binary is missing."""
+    opts = launch_profiles.options()
+    if not opts.get("llamacpp"):
+        opts["install"] = engine_installer.pick_build()
+    return opts
+
+
+@app.post("/api/engine/install/llamacpp")
+async def engine_install_llamacpp():
+    """One-click llama.cpp install (build chosen by hardware detection) —
+    same streaming event contract as /api/ollama/install."""
+    async def stream():
+        queue: asyncio.Queue = asyncio.Queue()
+
+        async def send(obj):
+            await queue.put(obj)
+
+        async def run():
+            try:
+                await engine_installer.install(send)
+            finally:
+                await queue.put({"__done": True})
+
+        task = asyncio.create_task(run())
+        try:
+            while True:
+                evt = await queue.get()
+                if evt.get("__done"):
+                    break
+                yield json.dumps(evt) + "\n"
+        finally:
+            task.cancel()
+
+    return StreamingResponse(stream(), media_type="application/x-ndjson")
 
 
 class LaunchRequest(BaseModel):

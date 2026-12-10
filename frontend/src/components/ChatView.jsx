@@ -5,6 +5,7 @@ import remarkMath from 'remark-math'
 import rehypeKatex from 'rehype-katex'
 import 'katex/dist/katex.min.css'
 import OllamaSetup from './OllamaSetup'
+import LlamaCppInstall from './LlamaCppInstall'
 import { copyText } from '../clip'
 
 function displayizeSingleLine(seg) {
@@ -412,11 +413,16 @@ export default function ChatView({ messages, status, streaming, showStats, onLoa
             {status && !status.ok && (
               <>
                 <p className="warn">// cannot reach the {status.provider === 'openai_compat' ? 'model server' : 'ollama server'} — /settings to fix the url</p>
-                {status.launch?.available && (
+                {status.launch?.available ? (
                   <div className="launch-quick">
                     <button className="btn-accent" onClick={() => onLaunchServer('llamacpp')} disabled={!status.launch.available}>[ start llama-server ]</button>
                     <button className="btn-ghost" onClick={onOpenSettings}>[ choose a server... ]</button>
                     {launchMsg && <p className="prompt-note" style={{ margin: 0 }}>{launchMsg}</p>}
+                  </div>
+                ) : (
+                  <div className="launch-quick">
+                    <LlamaCppInstall onInstalled={onOllamaReady} launchMsg={launchMsg} />
+                    <button className="btn-ghost" onClick={onOpenSettings}>[ choose a server... ]</button>
                   </div>
                 )}
                 {(status.provider || 'ollama') === 'ollama' ? (
