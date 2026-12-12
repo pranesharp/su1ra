@@ -2731,8 +2731,9 @@ async def chat(body: ChatRequest):
             "content": (
                 "[context note — auto-attached by the system, not typed by the user: "
                 f"current date/time from the OS clock: {now.strftime('%A, %d %B %Y %H:%M:%S')} "
-                f"{now.strftime('%z')} ({now.tzinfo}). Use get_datetime for a fresh "
-                "reading mid-task and run_python for any date math.]"
+                f"{now.strftime('%z')} ({now.tzinfo})."
+                + (" Use get_datetime for a fresh reading mid-task and run_python for any date math." if tools else "")
+                + "]"
             ),
         })
 
@@ -2741,8 +2742,15 @@ async def chat(body: ChatRequest):
         working = list(history)
         nudge_used = False  # one empty-after-thinking continuation per turn
 
-        for round_idx in range(MAX_TOOL_ROUNDS + 1):
+        for round_idx in range(MAX_TOOL_ROUNDS + 2):
             with_tools = round_idx < MAX_TOOL_ROUNDS
+            if round_idx == MAX_TOOL_ROUNDS and tools:
+                working.append({"role": "user", "content": (
+                    "[system note — not from the user: tool budget used up, no more tool calls. "
+                    "Answer the user's question NOW in plain words, using only what the tool "
+                    "results above already contain. If they were insufficient, say so and give "
+                    "your best answer. No more thinking, no tool calls.]"
+                )})
             text = ""
             stats = None
             pending_calls = []
@@ -2801,7 +2809,8 @@ async def chat(body: ChatRequest):
                 # stop — the user sees "thinking …" and nothing else): nudge
                 # ONCE and let the loop run again. The assistant turn was
                 # already saved, so the nudge message just continues it.
-                if nudge_used is False and round_idx < MAX_TOOL_ROUNDS:
+                answer_text = re.sub(r"<think>.*?(?:</think>|$)", "", text, flags=re.S).strip()
+                if not answer_text and nudge_used is False and round_idx <= MAX_TOOL_ROUNDS:
                     nudge_used = True
                     working.append({"role": "assistant", "content": text.strip()})
                     working.append({"role": "user", "content": (

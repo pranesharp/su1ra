@@ -88,7 +88,7 @@ async def _duckduckgo(query):
         raise RuntimeError("DuckDuckGo served a bot-challenge (their anti-scrape wall) — switch to the searxng or brave backend in /settings")
     out = []
     for m in re.finditer(r'<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>(.*?)</a>', html, re.S):
-        href, title = m.group(1), re.sub(r"<[^>]+>", "", m.group(2)).strip()
+        href, title = m.group(1), __import__("html").unescape(re.sub(r"<[^>]+>", "", m.group(2))).strip()
         # DDG wraps URLs in /l/?uddg=<urlencoded>
         if "uddg=" in href:
             from urllib.parse import unquote

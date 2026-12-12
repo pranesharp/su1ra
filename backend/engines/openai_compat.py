@@ -64,7 +64,23 @@ def _image_mime(b64):
 def _to_openai_messages(messages):
     """Translate harness messages: images -> OpenAI content parts."""
     out = []
+    pending_ids = []
     for msg in messages:
+        if msg.get("role") == "assistant" and msg.get("tool_calls"):
+            calls = []
+            pending_ids = []
+            for i, tc in enumerate(msg["tool_calls"]):
+                fn = tc.get("function") or {}
+                args = fn.get("arguments")
+                if not isinstance(args, str):
+                    args = json.dumps(args if args is not None else {})
+                cid = tc.get("id") or f"call_{len(out)}_{i}"
+                pending_ids.append(cid)
+                calls.append({"id": cid, "type": "function",
+                              "function": {"name": fn.get("name", ""), "arguments": args}})
+            msg = {**msg, "tool_calls": calls}
+        elif msg.get("role") == "tool" and pending_ids and not msg.get("tool_call_id"):
+            msg = {**msg, "tool_call_id": pending_ids.pop(0)}
         images = msg.get("images")
         if not images:
             out.append(msg)
@@ -182,6 +198,7 @@ class OpenAICompat(Engine):
             # a server that doesn't know it either ignores the field or
             # 400s, which the retry below strips and retries without)
             body["chat_template_kwargs"] = {"enable_thinking": False}
+            body["reasoning_effort"] = "none"  # templates keyed on effort (not enable_thinking) honor this
         if tools:
             body["tools"] = tools
 
@@ -200,8 +217,9 @@ class OpenAICompat(Engine):
                             if "stream_options" in peek and attempt < 2:
                                 body.pop("stream_options")  # server rejects include_usage
                                 continue
-                            if ("chat_template_kwargs" in peek or "enable_thinking" in peek) and attempt < 2:
+                            if ("chat_template_kwargs" in peek or "enable_thinking" in peek or "reasoning_effort" in peek) and attempt < 2:
                                 body.pop("chat_template_kwargs", None)  # server rejects think-off
+                                body.pop("reasoning_effort", None)
                                 continue
                             yield {"error": self._request_error(400, peek)}
                             return
@@ -426,7 +444,7 @@ class OpenAICompat(Engine):
                                 {"role": "user", "content": "hi"},
                             ],
                             "stream": True,
-                            "max_tokens": 64,
+                            "max_tokens": 1024,
                             **({"tools": dummy_tool} if offer_tools else {}),
                         },
                     )
@@ -435,6 +453,7 @@ class OpenAICompat(Engine):
                     resp.raise_for_status()
                     saw_think_field = False
                     saw_tool_calls = False
+                    inconclusive = False
                     async for line in resp.aiter_lines():
                         line = line.strip()
                         if not line.startswith("data:") or line[5:].strip() == "[DONE]":
@@ -448,11 +467,16 @@ class OpenAICompat(Engine):
                             saw_think_field = True
                         if delta.get("tool_calls"):
                             saw_tool_calls = True
+                            break
+                        if (obj.get("choices") or [{}])[0].get("finish_reason") == "length":
+                            inconclusive = True
                     caps["thinking"] = saw_think_field
                     caps["tools"] = offer_tools and saw_tool_calls
+                    if offer_tools and inconclusive and not saw_tool_calls:
+                        return caps
                     break
             except Exception:
-                break
+                return caps
         try:  # llama.cpp-only: /props exposes the launch-time context size
             async with httpx.AsyncClient(timeout=4.0) as client:
                 resp = await client.get(f"{self.base_url.rsplit('/v1', 1)[0]}/props")

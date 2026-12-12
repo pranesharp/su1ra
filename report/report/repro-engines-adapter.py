@@ -193,7 +193,7 @@ deltas = asyncio.run(collect(eng.stream_chat("m", [{"role": "user", "content": "
 b = State.last_body or {}
 check("think=off -> chat_template_kwargs.enable_thinking false on the wire",
       b.get("chat_template_kwargs", {}).get("enable_thinking") is False, str(b.get("chat_template_kwargs")))
-check("think=off -> no reasoning_effort sent", "reasoning_effort" not in b)
+check("think=off -> reasoning_effort none sent", b.get("reasoning_effort") == "none")
 deltas = asyncio.run(collect(eng.stream_chat("m", [{"role": "user", "content": "hi"}], think=False)))
 b = State.last_body or {}
 check("think=False (bool) -> same suppression", b.get("chat_template_kwargs", {}).get("enable_thinking") is False)
