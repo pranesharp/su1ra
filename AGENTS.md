@@ -172,6 +172,35 @@ keep it current. (Rebuilt 2026-10-13 from git history + report/report/session-lo
   Tail message is request-only (never the DB); the tool loop re-copies `history`
   per round so the note rides at a prefix-stable position. Best-effort, never
   breaks the turn.
+- **llama.cpp aux GGUF (2026-12-19, commit 5d04a4c):** `launch_profiles._gguf_kind`
+  classifies model|mmproj|mtp; `find_ggufs()` lists MODEL files only;
+  `detect_aux(model)` scans the model's own directory and ranks by stem-token
+  overlap (exact stem > shared tokens > lone candidate). Launch appends
+  `--mmproj <path>` and `--spec-type draft-mtp --spec-draft-model <path>`
+  when detected and the toggle is on — settings `launch_llamacpp_mmproj` /
+  `launch_llamacpp_mtp` (default ON, absent = enabled), exposed per-model in
+  `options().llamacpp.aux` + the two flags, rendered as toggles in
+  SettingsModal under the llama.cpp launcher. Harness:
+  report/report/repro-llamacpp-aux.py (22 checks).
+- **Context labels (2026-12-19, commit b5c1e4a):** `server_context` =
+  llama.cpp /props n_ctx (launch `-c`, e.g. 8192) vs `max_context` = the
+  model's TRAINED window from the GGUF header `<arch>.context_length`
+  (`gguf_context_length()`, e.g. 131072; /v1/models fallback for other
+  servers). `/api/model/ctx` + `/api/model/caps` return both; SettingsModal
+  shows "trained 128k" + a separate "// server context: 8k (llama.cpp -c …)"
+  line and warns only above the trained window. `registry.reset_cache()` on
+  compat_max_tokens PATCH + `get_engine()` re-syncs `max_tokens_default` —
+  a stale 512 cap used to survive a settings change (gemma truncated at
+  exactly 512 tokens); 0 = omit max_tokens on the wire.
+- **Context-note rule (2026-12-19, commit 5d04a4c):** `CONTEXT_NOTE_RULE`
+  (main.py) is appended to the system prompt in BOTH modes — the trailing
+  `[context note — auto-attached by the system…]` / `[system note — not from
+  the user…]` messages are metadata, never user input; the model must not
+  mention/quote/acknowledge them (a casual "Hello" used to come back as
+  "How can I help you with your project?"). The OS-clock tail is BUILD-mode
+  only — casual has no other trailing message, so the note was read as user
+  input; `get_datetime` stays everywhere-tier. Harness:
+  report/report/repro-context-note.py (9 checks).
 - `/mkdir <name>` + `/cd <name>` commands; `workspace_root` + `active_project` in
   settings GET/PATCH with validation; `/api/workspace/mkdir|read|ls`.
 - **New chats start at the workspace root (2026-10-17):** `newChat()`/`startModeChat`

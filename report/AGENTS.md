@@ -26,6 +26,32 @@ keep it current. (Rebuilt 2026-10-13 from git history + report/report/session-lo
   `launch_profiles`, {name,command,cwd,url}, `{port}` gets a free port).
   Spawned procs: same discipline as ollama's — atexit kill-on-close,
   /eject stops them under compat (user-started servers untouched).
+  **Aux GGUF detection (2026-12-19):** `_gguf_kind(path)` classifies a .gguf
+  as model | mmproj | mtp (filename + GGUF header metadata); `find_ggufs()`
+  returns MODEL files only (the picker never lists aux files).
+  `detect_aux(model_path)` finds the mmproj/mtp that belong to a model:
+  scan the model's own directory, rank by stem-token overlap (exact stem
+  match > shared tokens > lone candidate in the folder). Launch appends
+  `--mmproj <path>` and `--spec-type draft-mtp --spec-draft-model <path>`
+  when detected AND the persisted toggle is on — settings
+  `launch_llamacpp_mmproj` / `launch_llamacpp_mtp` (default ON, absent =
+  enabled; PATCH /api/settings). `options()` exposes per-model `aux` +
+  the two enabled flags; SettingsModal shows "mmproj — <file>" / "mtp —
+  <file>" toggles under the llama.cpp launcher. Harness:
+  report/report/repro-llamacpp-aux.py (22 checks).
+  **Context labels (2026-12-19, commit b5c1e4a):** TWO numbers, never
+  conflate them. `server_context` = llama.cpp /props
+  default_generation_settings.n_ctx (the launch `-c` window, e.g. 8192);
+  `max_context` = the model's TRAINED window read from the GGUF header
+  (`<arch>.context_length`, e.g. 131072) via `gguf_context_length()`,
+  with /v1/models `context_length`/`n_ctx_train` as fallback for
+  non-llama.cpp servers. `/api/model/ctx` and `/api/model/caps` return
+  both; SettingsModal labels "trained 128k" + a separate "// server
+  context: 8k (llama.cpp -c …)" line and warns only above the trained
+  window. `registry.reset_cache()` on a compat_max_tokens PATCH +
+  `get_engine()` re-syncs `max_tokens_default` on the cached instance —
+  the 512 cap used to survive a settings change (that was the gemma
+  truncation).
   Routes: GET /api/provider/launch/options, POST /api/provider/launch
   (auto-saves compat_base_url when provider is openai_compat; runs in a
   worker thread — never touch the uvicorn loop from it),
@@ -79,6 +105,10 @@ keep it current. (Rebuilt 2026-10-13 from git history + report/report/session-lo
   (auto|cpu/gpu + engine_vulkan/engine_igpu) — `provider` is the new server key
   (ollama | openai_compat) with compat_base_url/compat_api_key (never echoed)
   /compat_max_tokens. Harness: `report/report/repro-engines-adapter.py`.
+  `compat_max_tokens` is a LIVE setting: 0 = omit max_tokens on the wire
+  (server default), >0 = send it; PATCH calls `registry.reset_cache()` and
+  `get_engine()` re-syncs the cached instance (a stale 512 cap survived a
+  settings change — that truncated gemma replies at exactly 512 tokens).
 - `backend/ollama.py` — Ollama client; capability detection via /api/show;
   `friendly_load_error`; Job Object kill-on-close for spawned servers (Windows);
   child-reap by parent PID; posix killpg path
@@ -172,10 +202,27 @@ keep it current. (Rebuilt 2026-10-13 from git history + report/report/session-lo
   Runs in-process (like ws_* tools), not through run_python — no sandbox
   involved. Outline errors raise `OutlineError` → tool text tells the model
   how to fix. `run_python` remains the escape hatch for exotic pptx needs.
-- Auto-context injection: live project listing (60 cap) + a mandatory "call
-  ws_ls/ws_read first" trigger sentence appended to sys_prompt every code-mode turn;
-  no-project case injects /mkdir+/cd guidance instead. Best-effort, never breaks
-  the turn.
+- Auto-context injection: live project listing (60 cap) as a TRAILING `[context
+  note]` message after the newest outgoing message every build turn (was: appended
+  to sys_prompt — which sits at the TOP of the payload, so every ws_write's size
+  change busted llama-server's KV prefix slot and forced a full history re-prefill
+  at the iGPU's ~214 tok/s: measured 14.8s TTFT vs 0.61s cache-hit on the same
+  3032-token prompt, 2026-10-19). The system prompt is now byte-stable per mode —
+  only a stable `listing_note` pointer remains in the directive; the no-project
+  /mkdir+/cd guidance still injects into sys_prompt (rare, once per project start).
+  Tail message is request-only (never the DB); the tool loop re-copies `history`
+  per round so the note rides at a prefix-stable position. Best-effort, never
+  breaks the turn.
+- **Context-note rule (2026-12-19, commit 5d04a4c):** `CONTEXT_NOTE_RULE`
+  (main.py) is appended to the system prompt in BOTH modes — the trailing
+  `[context note — auto-attached by the system…]` / `[system note — not from
+  the user…]` messages are metadata, never user input; the model must not
+  mention/quote/acknowledge them. Without it a casual "Hello" came back as
+  "How can I help you with your project?" (the model parroted the note).
+  The OS-clock tail is now BUILD-mode only (casual has no other trailing
+  message, so the note was read as user input); `get_datetime` stays in the
+  everywhere tier so casual can still ask for the time. Harness:
+  report/report/repro-context-note.py (9 checks).
 - `/mkdir <name>` + `/cd <name>` commands; `workspace_root` + `active_project` in
   settings GET/PATCH with validation; `/api/workspace/mkdir|read|ls`.
 - Model `.html` writes/edits in workspace mode auto-open/refresh the artifact
@@ -477,6 +524,14 @@ wipes everything) · /clear (current chat messages only, chat + settings kept) �
   cancels compat streams, request_timeout setting, phase-2 remainder
   (anthropic-compat, per-engine extras, richer launch-profile form), README
   screenshots still 2026-10-06 era, GitHub release upload + Windows rebuild.
+- **2026-12-19 commits on top of the release:** `5d04a4c` (llama.cpp aux
+  mmproj/mtp auto-detect + attach + persistent toggles; context-note rule)
+  and `b5c1e4a` (trained-vs-server context labels; compat_max_tokens cache
+  reset). Both harnesses green; the live UI labels + the 512-cap fix are
+  NOT yet click-verified in the running app. `repro-build-cache.py` has 6
+  pre-existing failures (workspace listing on Windows harness setup) and
+  `repro-engines-launch.py` 1 (stale reclaim, Windows `_cmdline` stub) —
+  both predate these commits.
 - **Prior-session items below are historical** (web batch shipped; the
   splitThinking fix and the MiniCPM think-leak story are background reading).
 - User communicates goals + discusses before builds. Verify UI claims by
