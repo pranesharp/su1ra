@@ -61,6 +61,10 @@ const THINK_ALIASES = {
 const thinkLabel = (v) => (v == null || v === 'auto' ? 'auto' : THINK_LADDER.find(([k]) => k === v)?.[1] || v)
 const thinkNote = (v) => THINK_LADDER.find(([k]) => k === v)?.[2] || 'model default (no override)'
 
+// Update-banner dismissal key: tag + release-asset upload time, so a
+// same-version rebuild (new asset under the same tag) re-notifies.
+const updateKey = (u) => `${u.latest || ''}@${u.latest_updated || 0}`
+
 const STARTER_CODE = `# scratch.py — lives in ~/Documents/.scratch
 # rename it (e.g. notes.md, run.js) — the extension picks the interpreter
 print("hello from su1ra")
@@ -164,7 +168,7 @@ export default function App() {
   const [launchMsg, setLaunchMsg] = useState('')
   const [nudge, setNudge] = useState(null) // {content} — /build suggestion
   const [purgeArmed, setPurgeArmed] = useState(false) // /purge confirm banner
-  const [updateInfo, setUpdateInfo] = useState(null) // {latest, url, notes} when newer
+  const [updateInfo, setUpdateInfo] = useState(null) // {latest, url, notes, latest_updated, newer_build} when newer
   const [updateDismissed, setUpdateDismissed] = useState(() => {
     try { return localStorage.getItem('su1ra_update_dismissed') || '' } catch { return '' }
   })
@@ -563,7 +567,10 @@ export default function App() {
       .checkUpdate()
       .then((u) => {
         if (!alive || !u || !u.ok || !u.latest) return
-        if (u.latest.replace(/^v/, '') === String(u.current || '').replace(/^v/, '')) return
+        const sameVersion = u.latest.replace(/^v/, '') === String(u.current || '').replace(/^v/, '')
+        // same version but the release asset was uploaded after this build
+        // (a same-tag rebuild) -> still notify
+        if (sameVersion && !u.newer_build) return
         setUpdateInfo(u)
       })
       .catch(() => { /* offline or backend hiccup — no banner */ })
@@ -2191,11 +2198,13 @@ export default function App() {
           </div>
         </header>
         <ChatView messages={messages} status={status} streaming={streaming} showStats={showStats} onLoadToIde={loadToIde} onRunCode={runInIde} onDownloadArtifact={downloadArtifact} onOpenArtifact={openArtifact} onOllamaReady={refreshStatus} onResendFrom={resendFrom} onLaunchServer={launchServer} launchMsg={launchMsg} onOpenSettings={() => setSettingsOpen(true)} />
-        {updateInfo && updateDismissed !== updateInfo.latest && (
+        {updateInfo && updateDismissed !== updateKey(updateInfo) && (
           <div className="nudge-bar" role="status">
             <div className="nudge-row">
               <span className="prompt-note">
                 update available — v{String(updateInfo.latest).replace(/^v/, '')} (you have v{updateInfo.current})
+                {updateInfo.newer_build && String(updateInfo.latest).replace(/^v/, '') === String(updateInfo.current || '').replace(/^v/, '')
+                  ? ' · newer build of this version' : ''}
               </span>
               <button
                 className="btn-accent"
@@ -2206,8 +2215,9 @@ export default function App() {
               <button
                 className="btn-ghost"
                 onClick={() => {
-                  setUpdateDismissed(updateInfo.latest)
-                  try { localStorage.setItem('su1ra_update_dismissed', updateInfo.latest) } catch { /* storage unavailable */ }
+                  const key = updateKey(updateInfo)
+                  setUpdateDismissed(key)
+                  try { localStorage.setItem('su1ra_update_dismissed', key) } catch { /* storage unavailable */ }
                 }}
               >[ dismiss ]</button>
             </div>

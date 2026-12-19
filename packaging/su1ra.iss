@@ -54,5 +54,68 @@ begin
     Result := True;
 end;
 
+// Build stamp: the app's own build time (epoch seconds) is written into the
+// per-user data dir at install time. updates.py compares it against the
+// release asset's updated_at so a same-version rebuild still notifies.
+// This Inno version has no GetUnixTime/DecodeDate — call the Win32
+// GetSystemTime (UTC) through a DLL import and convert by hand.
+function GetSystemTime(var Y, M, D, H, Mi, S, Ms: Word): Boolean;
+  external 'GetSystemTime@kernel32.dll stdcall';
+
+function UnixNow(): Int64;
+var
+  Y, M, D, H, Mi, S, Ms: Word;
+  Days: Int64;
+  I: Integer;
+begin
+  GetSystemTime(Y, M, D, H, Mi, S, Ms);
+  Days := 0;
+  for I := 1970 to Y - 1 do
+  begin
+    if ((I mod 4 = 0) and (I mod 100 <> 0)) or (I mod 400 = 0) then
+      Days := Days + 366
+    else
+      Days := Days + 365;
+  end;
+  for I := 1 to M - 1 do
+  begin
+    case I of
+      1, 3, 5, 7, 8, 10, 12: Days := Days + 31;
+      4, 6, 9, 11: Days := Days + 30;
+      2: if ((Y mod 4 = 0) and (Y mod 100 <> 0)) or (Y mod 400 = 0) then
+           Days := Days + 29
+         else
+           Days := Days + 28;
+    end;
+  end;
+  Days := Days + D - 1;
+  Result := Days * 86400 + H * 3600 + Mi * 60 + S;
+end;
+
+procedure WriteBuildStamp();
+var
+  StampPath: string;
+  Stamp: AnsiString;
+  F: TFileStream;
+  I: Integer;
+begin
+  StampPath := ExpandConstant('{userappdata}\su1ra\build-stamp');
+  ForceDirectories(ExtractFileDir(StampPath));
+  Stamp := AnsiString(IntToStr(UnixNow()));
+  F := TFileStream.Create(StampPath, fmCreate);
+  try
+    for I := 1 to Length(Stamp) do
+      F.WriteBuffer(Stamp[I], 1);
+  finally
+    F.Free;
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+    WriteBuildStamp();
+end;
+
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}"

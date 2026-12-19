@@ -63,6 +63,17 @@ check("major bump -> True", updates.is_newer("v1.0.0", "0.3.3") is True)
 check("unparseable tag falls back to inequality", updates.is_newer("nightly", "0.3.3") is True)
 check("empty tag -> False", updates.is_newer("", "0.3.3") is False)
 
+# ---- same-version rebuild detection (build stamp vs asset updated_at) ----
+check("newer build -> True", updates.is_newer_build(2000, 1000) is True)
+check("older build -> False", updates.is_newer_build(1000, 2000) is False)
+check("same build -> False", updates.is_newer_build(1000, 1000) is False)
+check("within 60s skew -> False", updates.is_newer_build(1030, 1000) is False)
+check("just past skew -> True", updates.is_newer_build(1061, 1000) is True)
+check("unknown remote -> False", updates.is_newer_build(0, 1000) is False)
+check("unknown local -> False", updates.is_newer_build(2000, 0) is False)
+check("None values -> False", updates.is_newer_build(None, None) is False)
+check("build_stamp is a positive int", isinstance(updates.build_stamp(), int) and updates.build_stamp() > 0)
+
 
 def run(coro):
     import asyncio
@@ -90,6 +101,29 @@ H.payload = {"tag_name": "v0.3.3", "html_url": "https://x", "body": "", "assets"
 updates._cache["data"] = None
 r = run(updates.check(force=True))
 check("same release: ok, not newer", r["ok"] is True and updates.is_newer(r["latest"], r["current"]) is False)
+
+# ---- route: same tag, asset re-uploaded AFTER this build -> newer_build ----
+import datetime as _dt
+_old = _dt.datetime(2020, 1, 1, tzinfo=_dt.timezone.utc).isoformat().replace("+00:00", "Z")
+_new = _dt.datetime(2030, 1, 1, tzinfo=_dt.timezone.utc).isoformat().replace("+00:00", "Z")
+H.payload = {"tag_name": "v0.3.3", "html_url": "https://x", "body": "", "assets": [
+    {"name": "Su1ra-setup-x64.exe", "browser_download_url": "https://x/Su1ra-setup-x64.exe",
+     "updated_at": _new}]}
+updates._cache["data"] = None
+r = run(updates.check(force=True))
+check("same tag + newer asset -> newer_build true", r["newer_build"] is True)
+check("same tag + newer asset -> latest_updated parsed", r["latest_updated"] > 0)
+check("same tag + newer asset -> version still equal", updates.is_newer(r["latest"], r["current"]) is False)
+H.payload = {"tag_name": "v0.3.3", "html_url": "https://x", "body": "", "assets": [
+    {"name": "Su1ra-setup-x64.exe", "browser_download_url": "https://x/Su1ra-setup-x64.exe",
+     "updated_at": _old}]}
+updates._cache["data"] = None
+r = run(updates.check(force=True))
+check("same tag + older asset -> newer_build false", r["newer_build"] is False)
+H.payload = {"tag_name": "v0.3.3", "html_url": "https://x", "body": "", "assets": []}
+updates._cache["data"] = None
+r = run(updates.check(force=True))
+check("same tag + no asset timestamp -> newer_build false", r["newer_build"] is False)
 
 # ---- route: older release -> no banner ----
 H.payload = {"tag_name": "v0.3.2", "html_url": "https://x", "body": "", "assets": []}
