@@ -1,9 +1,11 @@
-# AGENTS.md — Su1ra v0.3.2
+# AGENTS.md — Su1ra v0.3.3
 
-Local-first, terminal-styled desktop chat app for Ollama models. Everything runs on
-the user's machine: React+Vite frontend, FastAPI backend (:8000), pywebview desktop
-shell (`desktop.py`). This file carries project context across machines/sessions —
-keep it current. (Rebuilt 2026-10-13 from git history + report/report/session-log.md.)
+Local-first, terminal-styled desktop chat app for local inference servers (Ollama
+native + any OpenAI-compatible `/v1` server: llama.cpp, LM Studio, vLLM, Strata...).
+Everything runs on the user's machine: React+Vite frontend, FastAPI backend (:8000),
+pywebview desktop shell (`desktop.py`). This file carries project context across
+machines/sessions — keep it current. (Rebuilt 2026-10-13 from git history +
+report/report/session-log.md; multi-engine sections added 2026-12-19.)
 
 ## Layout
 
@@ -27,6 +29,34 @@ keep it current. (Rebuilt 2026-10-13 from git history + report/report/session-lo
   (Linux, unchanged); `wsl_probe()`/`wsl_wrap()`/`win_to_wsl()` = WSL backend for
   Windows (bwrap inside the WSL distro; model code rides STDIN, never argv)
 - `backend/ptyrunner.py` — real PTY for the IDE output terminal
+- `backend/engines/` — provider abstraction (2026-12-10): `base.py` (Engine ABC,
+  chunk contract, NotSupportedError verb defaults), `ollama_native.py` (delegates
+  to ollama.py), `openai_compat.py` (ONE adapter for every /v1 server: reasoning +
+  inline <think> deltas, tool-call fragments, 429/503 busy retry, usage->stats),
+  `registry.py` (`provider` setting = ollama | openai_compat; per-chat
+  conversations.provider/provider_base_url pin a chat). NOTE: `engine` settings
+  key REMAINS the Ollama device selector (auto|cpu|gpu + engine_vulkan/engine_igpu).
+  `compat_max_tokens` is live: 0 = omit max_tokens on the wire, >0 = send it.
+- `backend/launch_profiles.py` — GUI launch profiles (2026-12-10): llamacpp preset
+  (finds llama-server, scans ~/models · ~/Downloads · ~/.cache/llama.cpp for
+  GGUFs, free-port picker, ctx fixed at launch), lmstudio preset (`lms server
+  start`, fire-and-forget), custom user profiles (settings `launch_profiles` =
+  [{name, command, cwd, url}], `{port}` gets a free port). Spawned servers:
+  atexit kill-on-close, /eject stops them, user-started servers never touched;
+  pidfiles + `_reclaim_stale()` reclaim our previous-session server, adopt-if-
+  answering before spawning, URL saved unconditionally on spawn. Routes:
+  GET /api/provider/launch/options, POST /api/provider/launch (worker thread),
+  /api/provider/launch/stop. Aux GGUF + engram + context labels: see "/build
+  mode + workspace" below.
+- `backend/updates.py` — in-app update check against GitHub Releases (2026-12-19):
+  `APP_VERSION` constant (0.3.3), `GET /api/update/check` (1h cache, never raises),
+  compares tag + release asset `updated_at` against the local build stamp
+  (`{userappdata}\su1ra\build-stamp`, written by the installer `[Code]`
+  `ssPostInstall`; dev = newest source mtime) → `newer_build` for same-version
+  rebuilds. App.jsx shows a dismissible banner keyed on `latest@updated_at`.
+- `backend/engine_installer.py` — one-click llama.cpp installer (2026-12-10):
+  detect_gpu() picks cuda/vulkan/cpu, downloads the newest ggml-org/llama.cpp
+  asset into DATA_DIR/bin, unpacks, runs `llama-server --version` as the gate.
 - `backend/store.py` — SQLite; `PROMPT_FILENAME = "sysp.txt"` seeds
   `default_system_prompt` (with `default_system_prompt_bundled` guard so replacing
   sysp.txt re-seeds without wiping chats); `DATA_DIR` frozen-mode aware
@@ -192,6 +222,15 @@ keep it current. (Rebuilt 2026-10-13 from git history + report/report/session-lo
   compat_max_tokens PATCH + `get_engine()` re-syncs `max_tokens_default` —
   a stale 512 cap used to survive a settings change (gemma truncated at
   exactly 512 tokens); 0 = omit max_tokens on the wire.
+- **Qwen4 Engram lazy-load (2026-12-19, commit 5243e79):** `engram_info(model)`
+  reads the GGUF header (`_gguf_kv`): `general.architecture` starting `qwen4` OR
+  a `per_layer_token_embd` tensor → `{detected, arch, table_gib}` (table_gib is
+  a rough hint). Launch appends `--load-mode mmap --lazy-mode on` when detected
+  and the toggle is on (settings `launch_llamacpp_engram`, default ON, absent =
+  enabled); result carries `aux.engram = "lazy"`. SettingsModal shows
+  `engram — <arch> · ~<n> GiB (stream from disk)` + checkbox, disabled when none
+  detected. NOT yet tested against a real Qwen4 GGUF; flags verified in the
+  user's `llama-server --help` only. Same adoption caveat as aux.
 - **Context-note rule (2026-12-19, commit 5d04a4c):** `CONTEXT_NOTE_RULE`
   (main.py) is appended to the system prompt in BOTH modes — the trailing
   `[context note — auto-attached by the system…]` / `[system note — not from
@@ -500,8 +539,10 @@ wipes everything) · /clear (current chat messages only, chat + settings kept) �
   path) + `su1ra.iss` → `packaging/output/Su1ra-setup-x64.exe`. Bundle: dist, ico,
   svg, sysp.txt. The exe is tracked in git BY USER CHOICE (rebuilds add ~19 MB each
   to history — revisit if the repo balloons).
-- Distribution: github.com/pranesharp/su1ra (public), tag v0.2.0 pushed. Pending:
-  v0.3.1 release + SHA256 checksums + terminal-styled landing page wired to
+- Distribution: github.com/pranesharp/su1ra (public). v0.3.3 release exists; the
+  Windows installer was rebuilt 2026-12-19 (commit `953a51f`, SHA256
+  `8cda5123…`, still v0.3.3) but NOT yet uploaded to the release. Pending:
+  upload + SHA256 checksums + terminal-styled landing page wired to
   `releases/latest/download/Su1ra-setup-x64.exe`.
 
 ## Parked / someday (from report/report/fplan.md)
@@ -510,7 +551,9 @@ wipes everything) · /clear (current chat messages only, chat + settings kept) �
 - /mkdir scaffolding contents · history-stripping of superseded artifacts ·
   preview scroll/slide-state preservation · frameless chrome revisit ·
   real .pptx path (python-pptx) — (WSL execution backend toggle: DONE — shipped
-  2026-10-16, see the "WSL sandbox backend" bullet under Platform notes)
+  2026-10-16, see the "WSL sandbox backend" bullet under Platform notes) ·
+  per-engine feature toggles + first-class Unsloth / LM Studio profiles
+  (fplan "Approved / queued", discussed 2026-12-19)
 
 ## Arch/Linux fresh-machine setup (learned 2026-10-13)
 
@@ -523,71 +566,32 @@ wipes everything) · /clear (current chat messages only, chat + settings kept) �
 - Engine install via in-app flow proven on this machine: real 1.44 GB stream, extract,
   spawn from <app>/ollama/bin/ollama; models in ~/.ollama survive engine removal.
 
-## ACTIVE TASK (2026-10-16): WSL sandbox for Windows run_python
+## Current state (2026-12-19)
 
-- IMPLEMENTED + VERIFIED 2026-10-16 (Windows box): `sandbox.py` gains
-  `wsl_probe()` (cached detect; `command -v`, never `which`) +
-  `wsl_wrap()`/`win_to_wsl()`; `runner.run_python` gains `backend=` (auto|wsl|off)
-  with a stdin-feeding WSL branch (code never in argv) and a +15s outer cap;
-  `main.py` gains the `sandbox_backend` setting + boot warm probe; SettingsModal
-  has a backend select. Real-WSL harness: 14/14 (print, cwd /work, uid 65534,
-  no /mnt, workdir rw bind, net blocked, exit-code propagation, 30s cap via
-  inner `timeout -s KILL`) + 7/7 failpaths + live settings round-trip + clean
-  boots. E2E through the served UI with qwen3.5:0.8b: model's run_python call
-  rendered uid 65534 / cwd /work / no /mnt / net blocked / [exit 0] in the chat
-  tool block, and a file written inside bwrap landed in the active project on
-  Windows. Unproven: frozen exe + Linux regression only — see
-  report/report/session-log.md close-out. This supersedes the "parked" note on
-  the WSL task below.
-
-## NEXT SESSION STARTS HERE (2026-10-16 late handoff — web batch IMPLEMENTED, awaiting user click-through)
-
-- **Read this FIRST for the /web work: `report/report/web-features-next.md`** (now
-  marked RESOLVED). All three open items are implemented in the working tree +
-  rebuilt dist (uncommitted until the user clicks through):
-  - **A. `[ capture ]` FIXED**: `desktop.py.capture_pane` now uses Pillow
-    `ImageGrab.grab()` + `GetClientRect`/`ClientToScreen` + virtual-screen scale
-    `f` on a WORKER thread (PrintWindow deleted — it yields a black bitmap). Pane
-    rect crop when the frontend ({x,y,w,h}; dpr ignored) is passed; else full
-    client area. Mechanics verified against a real window on the live desktop.
-  - **B. Casual "thinking" leak ROOT-CAUSED**: the casual loadout model
-    `abminicpm52b:latest` is a GGUF-only MiniCPM5-2b-abliterated import with a
-    bare `{{ .Prompt }}` template — **Ollama ignores `think:false` for it**
-    (verified live through `/api/chat`: identical ' thinking' preamble with
-    false/omitted/system-directive; reasoning arrives in the CONTENT channel,
-    not the `thinking` field). The frontend send path was NOT the bug (new
-    SU1RA_DEBUG log at main.py:1596 proves `body='off'` reaches the backend).
-    splitThinking fix (2026-10-17, supersedes the 6e955e6 strictClose rule —
-    see session-log): markers are the backend's own `<think>`/`</think>` wrappers
-    (`6e955e6` searched `' thinking'`/`' response'`, which never occur in real
-    content, so NOTHING ever collapsed and reasoning rendered raw). Unclosed
-    `<think>` tail collapses while streaming and, on the final render, splits at
-    its LAST `\n\n` — the answer stays visible as content; no blank line →
-    collapse all. Harness `report/report/repro-split-thinking.mjs` (19 cases) +
-    shipped-bundle live e2e PASS. **No request-level lever stops MiniCPM thinking
-    — but it is no longer on this box (models now: AbGem4-e2b + Qwen3.8-9b);
-    re-check the casual loadout in /settings.**
-  - **C. adblock** — backend re-verified via curl (blocklist injected into head);
-    `ab: on` click-through still pending.
-- Also DONE + user-confirmed this session: **EdgeChromium link-click fix** —
-  `desktop.py._install_new_window_handler_win()` (pane clicks no longer replace the
-  whole app on Windows; GTK path untouched). And the **WSL sandbox is COMPLETED + 
-  shipped** (committed `3300ce2`/`e5f0ed0`) — see `report/report/wsl-sandbox-done.md`.
-- Commit discipline (updated): the broken PrintWindow capture is gone — nothing
-  broken holds the commit. USER CONFIRMATION STILL REQUIRED by clicking through
-  the desktop app: [ capture ] → screenshot in chat, casual /web summarize with
-  think off, `ab: on` on a fetchable page. Then commit the batch.
-- Machine state: venv (.venv), UI rebuilt (vite build ok), bundled ollama boots
-  clean (0.40.1 — `/api/show` is POST in this version). Models actually on the
-  box NOW: ONLY `abminicpm52b:latest` (casual loadout) and `Qwen3.8-9b:latest`
-  (build loadout) — the qwen3.5/gemma/deepseek list below is STALE, those models
-  are gone. Backend httpx egress is Cloudflare-WARP-routed → Wikipedia 403s the
-  backend but the WebView2 iframe renders fine (probe-vs-render divergence).
-- Queued next (user's list, not started): v0.3.2 GitHub release + SHA256 checksums +
-  terminal-styled landing page; npm-vs-yarn decision.
-- Browser pane bug (link clicks replacing the app) RESOLVED late 2026-10-13, plus
-  follow-ups (Bing unwrap, compact summarize line, fresh-boot summarize 422, divider
-  drag). Fresh-boot summarize + divider drag await user confirmation. See the
-  "/web browser pane" section above and the end of report/report/session-log.md.
-- User communicates goals + discusses before builds; verify UI claims by clicking
-  through the live app (backend serves built UI on :8000 — most reliable surface).
+- **v0.3.3** — multi-engine release. Engine layer (`backend/engines/`), launch
+  profiles, `/term`, casual tool tiers, one-click llama.cpp installer, in-app
+  update check (+ same-version build stamp), llama.cpp aux GGUF auto-detect
+  (mmproj/mtp), Qwen4 Engram lazy-load toggle, trained-vs-server context labels.
+  Details: the Layout + /build sections above; `report/report/fplan.md` has the
+  per-feature boxes; `report/report/session-log.md` has the full account.
+- **Harnesses** (in `report/report/`, run with
+  `XDG_DATA_HOME=$(mktemp -d) APPDATA=$(mktemp -d) .venv/Scripts/python.exe
+  report/report/<name>.py` on Windows): repro-engines-{adapter,commands,launch,
+  term}.py, repro-casual-tools.py, repro-engine-install.py, repro-llamacpp-aux.py,
+  repro-context-note.py, repro-update-check.py, repro-think-levels.py,
+  repro-chat-naming.py, repro-resource-cart.py, repro-split-thinking.mjs,
+  repro-tool-loop.py, repro-mode-prompts.py, repro-engine-switches.py,
+  repro-editor*.py. Pre-existing failures: repro-build-cache.py (6, workspace
+  listing on Windows harness setup), repro-engines-launch.py (1, stale reclaim,
+  Windows `_cmdline` stub).
+- **Open / unverified:** live Settings UI render of engram/mmproj/mtp/context
+  labels not click-verified; launching a real llama-server with aux/engram flags
+  not tested end-to-end (Qwen4 GGUF download pending); new installer not uploaded
+  to the GitHub v0.3.3 release; per-engine feature toggles + first-class Unsloth
+  / LM Studio profiles are a fplan item (not started).
+- Machine state: Windows box, venv `.venv`, UI rebuilt, llama-server at
+  `C:/llama-cpp/llama-server.exe` (build 13411). Models change often — never
+  trust a stale model list.
+- User communicates goals + discusses before builds. Verify UI claims by clicking
+  the live app (backend serves built UI on :8000) — API-level green does not
+  prove the pane rendered.

@@ -27,6 +27,7 @@ Su1ra is no longer Ollama-only. Pick an inference engine in `/settings`:
 - **OpenAI-compatible** — point Su1ra at any server exposing `/v1` (llama.cpp's `llama-server`, LM Studio, vLLM, SGLang, Strata/PolyStrata, Ollama's own `/v1`…). Model list, capability probe, streaming, stats and error handling all come from one adapter. What each server doesn't offer, Su1ra says so honestly instead of failing weirdly.
 - **Ollama native** — full support as before (native stats, think levels, `keep_alive`, pull/rm, auto-spawn with GPU env switches).
 - **Start servers from the GUI** — one-click launch profiles: Su1ra finds `llama-server`, scans `~/models` / `~/Downloads` / `~/.cache/llama.cpp` for GGUFs, picks a free port, waits out the model load, and connects. LM Studio via `lms`, plus **custom profiles** — type any start command once (`./strata serve --port {port}`) and it becomes a button. `/eject` stops what *Su1ra* started, never your own servers.
+- **llama.cpp model features, auto-detected** — when you launch a GGUF, Su1ra looks in the model's folder for its companion files and attaches them for you: **mmproj** (vision projector, `--mmproj`), **mtp** (speculative draft head, `--spec-type draft-mtp`), and **Qwen4 Engram** (the per-layer n-gram table, streamed from disk with `--load-mode mmap --lazy-mode on` instead of sitting in RAM/VRAM). Each has a persisted toggle in `/settings` under the llama.cpp launcher; a feature with no matching file shows "(none detected)" and stays off. Context is shown as two numbers: the model's **trained** window (read from the GGUF header) and the **server** context (the `-c` you launched with).
 - **Per-chat engine pinning** — a chat remembers which server it was born on; switching engines never breaks old chats.
 - **`/term`** — your own shell in the side pane (PTY, xterm): tail server logs, restart llama-server with new flags, anything. User-only by design — the model never drives your terminal; its own shell access goes through the same sandbox as `run_python` (`run_shell`).
 - **Casual mode reads and computes** — casual arms the read/compute tier: `read_document` (attached PDFs/docs), sandboxed `run_python` and `run_shell`. Numbers get *run*, not hallucinated. Workspace writes and artifact builders stay build-mode-only — that boundary is the sandbox, not a switch.
@@ -61,7 +62,7 @@ Su1ra is no longer Ollama-only. Pick an inference engine in `/settings`:
   | `/cd` | switch active project — `/cd <name>`, bare `/cd` shows root + project |
   | `/settings` | open the settings modal |
   | `/stats` | toggle per-reply performance stats |
-  | `/think` | thinking — `/think`, `/think on\|off\|auto` (this chat, persisted) |
+  | `/think` | thinking — `/think` (ladder menu), `/think off\|low\|med\|high\|ultra\|auto` (this chat, persisted) |
   | `/term` | your own shell in the side pane (user-only, never the model's) |
   | `/eject` | stop servers Su1ra started (Ollama it spawned, GUI-launched llama-servers) |
   | `/connect` | start/reconnect Ollama; on other engines: probe + list what's reachable |
@@ -71,6 +72,7 @@ Su1ra is no longer Ollama-only. Pick an inference engine in `/settings`:
 
   Workspace happy path: `/mkdir deck` → `/cd deck` → `/build` → *"build it as index.html in the workspace"* → revise in place, preview reloads, chat stays clean.
 
+- **In-app update check** — on boot Su1ra asks GitHub Releases whether a newer version exists and shows a dismissible `[ download update ]` banner. Same-version rebuilds are caught too: the installer writes a build stamp, so a re-uploaded v0.3.3 still notifies you ("newer build of this version").
 - 10 accent themes, persistent history in SQLite, per-chat system prompt / temperature / context length
 
 

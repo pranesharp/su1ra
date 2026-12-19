@@ -4,7 +4,30 @@ Living list — newest on top. Checked items move to `session-log.md` when built
 (Shared list: both human and assistant update as things get agreed.)
 
 ## Approved / queued
-- [x] **Multi-engine support (the v2 spec: `multi_engine_support_prompt_v2.md`) — BUILT 2026-12-10, v0.3.3.**
+- [ ] **Per-engine feature toggles + first-class engines (discussed 2026-12-19, NOT started).**
+      Today the mmproj / mtp / engram toggles exist ONLY for llama.cpp: the
+      settings keys are llama.cpp-named (`launch_llamacpp_mmproj|mtp|engram`),
+      `options()` exposes them under `llamacpp` only, and SettingsModal renders
+      them only under the llama.cpp launcher. The other engines are basic:
+      - **Ollama** — full native provider (install, start, pull, think levels,
+        unload, model catalog); mmproj/mtp are handled by Ollama itself, so no
+        toggles are needed there.
+      - **LM Studio** — only `lms server start` + probe `:1234`; no model
+        picker, no launch flags, no feature toggles (its own UI owns loading).
+      - **Unsloth** — not a profile at all; only reachable as a hand-written
+        custom start command.
+      - **Strata / tqLLM / anything else** — custom profile only (user types
+        the command; su1ra spawns + probes).
+      The GGUF detection helpers (`detect_aux`, `engram_info`,
+      `gguf_context_length`) are engine-agnostic header readers, so they can
+      be reused by any GGUF-based engine that accepts flags — nothing consumes
+      them yet besides llama.cpp.
+      Work when picked up: a generic per-engine feature-toggle contract
+      (detect → flags → persisted settings, not `launch_llamacpp_*`-named),
+      Unsloth as a first-class launch profile, LM Studio model listing +
+      launch options, and a frontend→backend toggle shape that is not
+      llama.cpp-specific.
+- [x] **Multi-engine support (the v2 spec, since deleted) — BUILT 2026-12-10, v0.3.3.**
       Adapter layer (`backend/engines/`: base chunk contract, registry,
       `ollama_native` wrapping the existing ollama.py, one generic
       `openai_compat` for every /v1 server — llama.cpp, LM Studio, vLLM,
@@ -104,22 +127,22 @@ Living list — newest on top. Checked items move to `session-log.md` when built
 - [ ] README screenshots: still 2026-10-06 era — casual chat + build mode +
       the new engine picker/launch buttons deserve fresh ones
 
-## Updates without a full re-download (discussed 2026-12-19, not started)
+## Updates without a full re-download (discussed 2026-12-19, A done; C/D not started)
 
 Two separate problems: (1) NOTIFICATION that a new version exists (cheap),
 (2) DELIVERY of the new bytes (expensive). Solve #1 first.
 
 - [x] **A. In-app update check against GitHub Releases — DONE 2026-12-19, commit
       `277af4c`** (`backend/updates.py`, `GET /api/update/check`, App.jsx
-      dismissible banner; harness repro-update-check.py 23/23). The original
-      spec follows.
-- [ ] **A. In-app update check against GitHub Releases — recommended first step (~1h).**
-      Add `APP_VERSION` constant to `main.py`; `GET /api/update/check` fetches
-      `https://api.github.com/repos/pranesharp/su1ra/releases/latest` (5s timeout,
-      1h cache), compares `tag_name` to the constant, returns
-      `{current, latest, url, notes}`. Dismissible banner in `App.jsx` when
-      `latest != current` → `[ download v0.3.4 ]`. Still a full 30 MB re-download,
-      but users know an update exists.
+      dismissible banner; harness repro-update-check.py 23/23).
+      **Same-version rebuilds (commit `8c73c4a`):** the installer writes
+      `{userappdata}\su1ra\build-stamp` (epoch seconds, Inno `[Code]`
+      `ssPostInstall`); `updates.check()` compares the release asset
+      `updated_at` against it (`is_newer_build`, 60s skew tolerance) and the
+      banner shows "newer build of this version" when the tag is unchanged.
+      Dev runs fall back to the newest source mtime. An installed 0.3.3
+      without a stamp never raises the same-version banner until a stamped
+      build is installed.
 - [ ] **B. Inno Setup built-ins** — limited; worse UX than an in-app banner. Skip.
 - [ ] **C. Real deltas:**
       - C1 file-level diff updater (~1 day, ~2 MB typical update) — DON'T hand-roll;
@@ -181,6 +204,31 @@ into `su1ra.iss` and the frontend by the build script).
       (the stale 512 cap that truncated gemma at exactly 512 tokens).
       NOT yet click-verified in the running app.
 
+## Qwen4 Engram lazy-load toggle (implemented 2026-12-19, commit `5243e79`)
+
+- [x] **A. Detection** — `launch_profiles.engram_info(model_path)` reads the
+      GGUF header (`_gguf_kv`): `general.architecture` starting with `qwen4`
+      OR a `per_layer_token_embd` tensor name → `{detected, arch, table_gib}`.
+      `table_gib` is a rough size hint (0 when the header lacks the keys).
+      `options().llamacpp.engram` exposes it per model.
+- [x] **B. Launch flag** — when detected AND the toggle is on, `launch()`
+      appends `--load-mode mmap --lazy-mode on` (the table is read from disk
+      on demand instead of staying resident in RAM/VRAM; `--lazy-mode`
+      requires mmap, so both are passed explicitly). Result carries
+      `aux.engram = "lazy"`.
+- [x] **C. Persistent toggle** — settings key `launch_llamacpp_engram`
+      (default ON, absent = enabled; PATCH bool, GET bool); SettingsModal
+      shows `engram — <arch> · ~<n> GiB (stream from disk)` with a checkbox,
+      disabled when none detected.
+- [x] **D. Installer rebuilt** — `packaging/output/Su1ra-setup-x64.exe`
+      rebuilt 2026-12-19 with the engram code (commit `953a51f`, still
+      v0.3.3; SHA256 `8cda5123…`). Not uploaded to the GitHub release yet.
+- Caveat: NOT yet tested against a real Qwen4 GGUF (download pending); the
+  flags were verified present in the user's `llama-server --help` only.
+  Same adoption caveat as aux: an adopted running server keeps its own args.
+- Harness: `report/report/repro-llamacpp-aux.py` covers engram detection +
+  toggle round-trip.
+
 ## v2 ideas (discussed, unapproved)
 - [ ] Browser pane: track in-iframe navigation (links clicked INSIDE a page) so summarize uses the page actually shown
 - [ ] Browser pane: "ask about this page" from chat (pane URL as context), not just the button
@@ -189,7 +237,7 @@ into `su1ra.iss` and the frontend by the build script).
 - [ ] History-stripping of superseded artifacts (context savings on long revision chains)
 - [ ] Preview slide/scroll-state preservation across reloads
 - [x] **WSL sandbox backend for Windows tool runs** — built + verified 2026-10-16.
-      Task doc: `wsl-sandbox-done.md` (all acceptance boxes ticked except the
+      Task doc deleted 2026-12-19 (was `wsl-sandbox-done.md`; all acceptance boxes ticked except the
       Linux regression run, which needs a Linux box). Decision of record stands:
       WSL2 + bubblewrap chosen over Windows-native options (AppContainer reads
       user files, Windows Sandbox is Pro-only, Docker = WSL underneath anyway).
@@ -203,7 +251,7 @@ into `su1ra.iss` and the frontend by the build script).
       2026-12-10: the WSL wrapper gained a `tail=` param (bash -s for
       run_shell — same stdin discipline), and run_shell reuses this whole
       backend.
-- [ ] GitHub releases: **v0.3.3** (+ optional v0.2.0 fallback), `packaging/output/` to .gitignore — v0.3.2 installer was REBUILT on the Windows box 2026-10-15 (SHA256 in session-log.md); v0.3.3 Windows installer must be rebuilt there too (PyInstaller can't cross-compile — 2026-12-10); remaining: upload release + checksums + terminal-styled landing page wired to `releases/latest/download/Su1ra-setup-x64.exe`
+- [ ] GitHub releases: **v0.3.3** (+ optional v0.2.0 fallback) — the Windows installer is REBUILT (2026-12-19, commit `953a51f`, SHA256 `8cda5123…`, still v0.3.3); remaining: upload the new exe to the release + checksums + terminal-styled landing page wired to `releases/latest/download/Su1ra-setup-x64.exe`
 
 ## Parked / someday
 - [ ] **Video import (Tier 3 of file-import)** — ON HOLD 2026-10-13, awaiting use case.

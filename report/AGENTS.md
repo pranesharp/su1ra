@@ -1,9 +1,11 @@
-# AGENTS.md — Su1ra v0.3.2
+# AGENTS.md — Su1ra v0.3.3
 
-Local-first, terminal-styled desktop chat app for Ollama models. Everything runs on
-the user's machine: React+Vite frontend, FastAPI backend (:8000), pywebview desktop
-shell (`desktop.py`). This file carries project context across machines/sessions —
-keep it current. (Rebuilt 2026-10-13 from git history + report/report/session-log.md.)
+Local-first, terminal-styled desktop chat app for local inference servers (Ollama
+native + any OpenAI-compatible `/v1` server). Everything runs on the user's machine:
+React+Vite frontend, FastAPI backend (:8000), pywebview desktop shell (`desktop.py`).
+This file carries project context across machines/sessions — keep it current.
+(Rebuilt 2026-10-13 from git history + report/report/session-log.md; multi-engine
+sections added 2026-12-19.)
 
 ## Layout
 
@@ -59,6 +61,22 @@ keep it current. (Rebuilt 2026-10-13 from git history + report/report/session-lo
   openai_compat (detection / has_spawned). ChatView empty state + settings
   compat panel render launch buttons from status.launch / options.
   Harness: report/report/repro-engines-launch.py.
+  **Qwen4 Engram lazy-load (2026-12-19, commit 5243e79):** `engram_info(model)`
+  reads the GGUF header (`_gguf_kv`): `general.architecture` starting `qwen4` OR
+  a `per_layer_token_embd` tensor -> `{detected, arch, table_gib}` (table_gib is
+  a rough hint). Launch appends `--load-mode mmap --lazy-mode on` when detected
+  and the toggle is on (settings `launch_llamacpp_engram`, default ON, absent =
+  enabled); result carries `aux.engram = "lazy"`. SettingsModal shows
+  `engram — <arch> · ~<n> GiB (stream from disk)` + checkbox, disabled when none
+  detected. NOT yet tested against a real Qwen4 GGUF; flags verified in the
+  user's `llama-server --help` only. Same adoption caveat as aux.
+- `backend/updates.py` — in-app update check against GitHub Releases (2026-12-19):
+  `APP_VERSION` constant (0.3.3), `GET /api/update/check` (1h cache, never raises),
+  compares tag + release asset `updated_at` against the local build stamp
+  (`{userappdata}\su1ra\build-stamp`, written by the installer `[Code]`
+  `ssPostInstall`; dev = newest source mtime) -> `newer_build` for same-version
+  rebuilds. App.jsx shows a dismissible banner keyed on `latest@updated_at`.
+  Harness: report/report/repro-update-check.py (23/23).
 - Tool TIERS (2026-12-10): casual mode arms the read/compute tier —
   read_document, request_resources, run_python AND run_shell (sandboxed
   bash, no workspace access); ws_* + builders stay build-only. The armed
@@ -472,68 +490,34 @@ wipes everything) · /clear (current chat messages only, chat + settings kept) �
 - Engine install via in-app flow proven on this machine: real 1.44 GB stream, extract,
   spawn from <app>/ollama/bin/ollama; models in ~/.ollama survive engine removal.
 
-## NEXT SESSION STARTS HERE (2026-12-10 handoff — multi-engine v0.3.3 SHIPPED + committed `70a0339`)
+## Current state (2026-12-19)
 
-- **v0.3.3 is the multi-engine release.** Su1ra now runs ANY local inference
-  server, not just Ollama. Read `report/report/session-log.md` section
-  "Su1ra work session — 2026-12-10" for the full account; `fplan.md` has the
-  per-feature boxes. The short version:
-  - `backend/engines/` — base chunk contract + registry + `ollama_native`
-    (wraps ollama.py) + one generic `openai_compat` for every /v1 server
-    (llama.cpp, LM Studio, vLLM, Strata, tqLLM…). Settings key is
-    **`provider`** (`ollama|openai_compat`) — NOT `engine` (that key already
-    means the Ollama device selector; deliberate spec deviation, documented).
-  - Per-chat provider pinning; `verb_caps` on /api/status drives ALL
-    provider-aware UI (the frontend never branches on provider names);
-    unsupported verbs answer `// … has no equivalent on <engine>`.
-  - `backend/launch_profiles.py` — GUI-start servers: llamacpp preset (GGUF
-    scan, free-port, ctx fixed at launch), lmstudio (`lms`), custom profiles
-    (`{port}` substitution). Restart bug FIXED (orphaned server from a
-    hard-killed session held :8080 → port drift → "never starts"; now:
-    pidfiles + reclaim ours, adopt-if-answering, URL saved on spawn,
-    probe rides out the 503 model-load window, launch lines show the real
-    URL + model, one-click remembers the last GGUF).
-  - `/term` — user's own shell in the right pane (PtySession + xterm 6).
-    HARD RULE: user-only, never a model tool (asserted in the harness).
-  - Casual mode arms the read/compute tool tier: read_document,
-    request_resources, run_python, run_shell (bash in the SAME bwrap/WSL
-    sandbox — `wsl_wrap(tail=)`); ws_* + builders stay build-only. The
-    sandbox is the safety boundary, not the mode flag. Armed-tool gate
-    refuses non-armed tools. /build nudge, /purge (confirm banner),
-    click-to-rename title also shipped.
-- **Harnesses:** 13 in `report/report/`, all passing 2026-12-10. New this
-  session: repro-engines-{adapter,commands,launch,term}.py +
-  repro-casual-tools.py. Run with
-  `XDG_DATA_HOME=$(mktemp -d) .venv/bin/python report/report/<name>.py` —
-  the XDG isolation is REQUIRED (two old harnesses redirect APPDATA, a
-  Windows-only convention, and will read the REAL DB on Linux without it).
-- **Release state:** Linux bundle rebuilt + verified
-  (packaging/Su1ra-linux-x64.tar.gz, 260 MB, engine modules confirmed in the
-  exe). **Windows installer NOT rebuilt — PyInstaller cannot cross-compile;**
-  run `packaging\build-windows.bat` on the Windows box. `su1ra.spec`
-  hiddenimports now includes engines.* + launch_profiles + the previously
-  missing modules. README rewritten around "any local inference server".
-- Machine state (Linux box): venv repaired after the folder rename
-  (project 2 → project 2SUTRA broke baked venv paths — launcher-linux.sh is
-  now rename-proof, calls .venv/bin/python by explicit path;
-  launcher-win.bat still owes the same fix). llama-server present at
-  /usr/bin/llama-server; user ran Inkling 2 Mini through the new launch path
-  at ~7–9 t/s. Models change often here — never trust a stale model list.
-- **Open (see fplan.md "Next up"):** launcher-win.bat rename-proofing,
-  ENGINES.md (v2 spec deliverable still owed), verify the global stop button
-  cancels compat streams, request_timeout setting, phase-2 remainder
-  (anthropic-compat, per-engine extras, richer launch-profile form), README
-  screenshots still 2026-10-06 era, GitHub release upload + Windows rebuild.
-- **2026-12-19 commits on top of the release:** `5d04a4c` (llama.cpp aux
-  mmproj/mtp auto-detect + attach + persistent toggles; context-note rule)
-  and `b5c1e4a` (trained-vs-server context labels; compat_max_tokens cache
-  reset). Both harnesses green; the live UI labels + the 512-cap fix are
-  NOT yet click-verified in the running app. `repro-build-cache.py` has 6
-  pre-existing failures (workspace listing on Windows harness setup) and
-  `repro-engines-launch.py` 1 (stale reclaim, Windows `_cmdline` stub) —
-  both predate these commits.
-- **Prior-session items below are historical** (web batch shipped; the
-  splitThinking fix and the MiniCPM think-leak story are background reading).
-- User communicates goals + discusses before builds. Verify UI claims by
-  clicking the live app (backend serves built UI on :8000) — API-level green
-  does not prove the pane rendered.
+- **v0.3.3** — multi-engine release. Engine layer (`backend/engines/`), launch
+  profiles, `/term`, casual tool tiers, one-click llama.cpp installer, in-app
+  update check (+ same-version build stamp), llama.cpp aux GGUF auto-detect
+  (mmproj/mtp), Qwen4 Engram lazy-load toggle, trained-vs-server context labels.
+  Details: the Layout sections above; `report/report/fplan.md` has the
+  per-feature boxes; `report/report/session-log.md` has the full account.
+- **Harnesses** (in `report/report/`, run with
+  `XDG_DATA_HOME=$(mktemp -d) APPDATA=$(mktemp -d) .venv/Scripts/python.exe
+  report/report/<name>.py` on Windows): repro-engines-{adapter,commands,launch,
+  term}.py, repro-casual-tools.py, repro-engine-install.py, repro-llamacpp-aux.py,
+  repro-context-note.py, repro-update-check.py, repro-think-levels.py,
+  repro-chat-naming.py, repro-resource-cart.py, repro-split-thinking.mjs,
+  repro-tool-loop.py, repro-mode-prompts.py, repro-engine-switches.py,
+  repro-editor*.py. Pre-existing failures: repro-build-cache.py (6, workspace
+  listing on Windows harness setup), repro-engines-launch.py (1, stale reclaim,
+  Windows `_cmdline` stub).
+- **Open / unverified:** live Settings UI render of engram/mmproj/mtp/context
+  labels not click-verified; launching a real llama-server with aux/engram flags
+  not tested end-to-end (Qwen4 GGUF download pending); new installer not uploaded
+  to the GitHub v0.3.3 release; per-engine feature toggles + first-class Unsloth
+  / LM Studio profiles are a fplan item (not started); launcher-win.bat
+  rename-proofing, ENGINES.md, request_timeout, stop-button compat cancel,
+  README screenshots still open (see fplan.md "Next up").
+- Machine state: Windows box, venv `.venv`, UI rebuilt, llama-server at
+  `C:/llama-cpp/llama-server.exe` (build 13411). Models change often — never
+  trust a stale model list.
+- User communicates goals + discusses before builds. Verify UI claims by clicking
+  the live app (backend serves built UI on :8000) — API-level green does not
+  prove the pane rendered.

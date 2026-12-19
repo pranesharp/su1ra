@@ -2199,8 +2199,8 @@ this box (ollama 0.40.1 live, qwen3.5:0.8b, ~2400-token prompt):
   (OLLAMA_KV_CACHE_TYPE), frontend per-delta render throttle (smoothness only).
 # Su1ra work session — 2026-12-10 (multi-engine, launch profiles, /term, casual tiers, v0.3.3)
 
-The multi-engine session. Spec: `../multi_engine_support_prompt_v2.md` (v1 is
-the earlier draft). Everything below shipped in one day, committed as
+The multi-engine session. Spec: `../multi_engine_support_prompt_v2.md` (v1 was
+the earlier draft; both spec docs deleted 2026-12-19 — this log is the record). Everything below shipped in one day, committed as
 `70a0339` ("Engine revamp…") + the v0.3.3 release prep on top. Five harnesses
 written this session; all nine in `report/` pass; frontend builds clean.
 
@@ -2629,3 +2629,37 @@ written this session; all nine in `report/` pass; frontend builds clean.
   confirms each fix per their plan: tools visible in casual, /think off
   honored, UCL-style ask triggers web_search, clock note present) 4. live
   searxng query 5. rebuild Linux bundle (carries --jinja fix).
+
+# Su1ra work session — 2026-12-19 (updates, aux GGUF, engram, context labels)
+
+Short account of the commits on top of the v0.3.3 multi-engine release:
+
+- **`277af4c` — in-app update check.** `backend/updates.py` (`APP_VERSION` 0.3.3,
+  `GET /api/update/check`, 1h cache, never raises) + dismissible App.jsx banner
+  keyed on `latest@updated_at`. Harness repro-update-check.py 23/23.
+- **`8c73c4a` — same-version rebuilds notify.** Installer `[Code]` writes
+  `{userappdata}\su1ra\build-stamp` (epoch seconds, `ssPostInstall`); the check
+  compares the release asset `updated_at` against it (`is_newer_build`, 60s skew)
+  -> `newer_build` banner "newer build of this version". Rebuilt v0.3.3 installer.
+- **`5d04a4c` — llama.cpp aux GGUF auto-detect + context-note rule.**
+  `_gguf_kind` (model|mmproj|mtp), `detect_aux` (same-dir scan, stem-token rank),
+  launch appends `--mmproj` / `--spec-type draft-mtp --spec-draft-model`;
+  settings `launch_llamacpp_mmproj|mtp` (default ON); SettingsModal toggles.
+  `CONTEXT_NOTE_RULE` appended in both modes; OS-clock tail build-mode only.
+  Harness repro-llamacpp-aux.py (22) + repro-context-note.py (9).
+- **`b5c1e4a` — context labels + max_tokens cache reset.** `server_context`
+  (/props n_ctx = launch `-c`) vs `max_context` (trained window from the GGUF
+  header, `gguf_context_length`); `/api/model/ctx` + `/api/model/caps` return
+  both; SettingsModal "trained 128k" + "// server context: 8k"; `registry.reset_cache()`
+  on compat_max_tokens PATCH (the stale 512 cap that truncated gemma).
+- **`5243e79` — Qwen4 Engram lazy-load.** `engram_info` (GGUF header: arch
+  `qwen4*` or `per_layer_token_embd` tensor -> `{detected, arch, table_gib}`);
+  launch appends `--load-mode mmap --lazy-mode on` when detected and
+  `launch_llamacpp_engram` (default ON) is on; SettingsModal toggle
+  "engram — <arch> · ~<n> GiB (stream from disk)".
+- **`953a51f` — installer rebuilt** with the engram code (still v0.3.3, SHA256
+  `8cda5123…`), not uploaded to the GitHub release yet.
+- **`92bd29d` / `428979e` — docs** (AGENTS.md, report/AGENTS.md, fplan.md).
+- Open: live UI click-through of the new toggles/labels; real llama-server launch
+  with aux/engram flags (Qwen4 GGUF download pending); per-engine feature toggles
+  + first-class Unsloth / LM Studio profiles (fplan, not started).
