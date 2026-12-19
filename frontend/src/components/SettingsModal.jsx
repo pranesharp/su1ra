@@ -135,7 +135,7 @@ function ModelSelect({ label, value, onChange, models }) {
   )
 }
 
-export default function SettingsModal({ status, conversation, accent, sandboxTools, sandboxBackend, model, models, loadout, view, onViewChange, bgBrightness, bgContrast, engine, engineVulkan, engineIgpu, provider, compatBaseUrl, compatApiKeySet, compatMaxTokens, launchProfiles, onLaunched, workspace, defaultSystemPrompt, defaultSystemPromptCasual, mode, onSave, onClose, onOpenModels, onServerChanged, websearchApi, websearchSearxngUrl, websearchBraveKeySet }) {
+export default function SettingsModal({ status, conversation, accent, sandboxTools, sandboxBackend, model, models, loadout, view, onViewChange, bgBrightness, bgContrast, engine, engineVulkan, engineIgpu, provider, compatBaseUrl, compatApiKeySet, compatMaxTokens, launchProfiles, llamacppAux, onLaunched, workspace, defaultSystemPrompt, defaultSystemPromptCasual, mode, onSave, onClose, onOpenModels, onServerChanged, websearchApi, websearchSearxngUrl, websearchBraveKeySet }) {
   const [ollamaUrl, setOllamaUrl] = useState(status?.url || 'http://localhost:11434')
   // which SERVER su1ra talks to (ollama native | any OpenAI-compatible /v1).
   // NOT the `engine` prop below — that stays the ollama DEVICE selector.
@@ -823,6 +823,26 @@ export default function SettingsModal({ status, conversation, accent, sandboxToo
                 </div>
               </label>
             )}
+            {launchOpts?.llamacpp?.binary && (() => {
+              const sel = launchGguf || launchOpts.llamacpp.ggufs[0] || ''
+              const aux = sel ? (launchOpts.llamacpp.aux || {})[sel] || {} : {}
+              const mm = aux.mmproj ? aux.mmproj.split('/').pop() : ''
+              const mt = aux.mtp ? aux.mtp.split('/').pop() : ''
+              const mmOn = llamacppAux?.mmproj !== false
+              const mtOn = llamacppAux?.mtp !== false
+              return (
+                <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <label className="sandbox-row" title="multimodal projector — enables vision on this model">
+                    <input type="checkbox" checked={mmOn} disabled={!mm} onChange={(e) => commitNow({ launchLlamacppMmproj: e.target.checked })} />
+                    <span>mmproj {mm ? `— ${mm}` : '(none detected)'}</span>
+                  </label>
+                  <label className="sandbox-row" title="multi-token-prediction draft head — speculative decoding">
+                    <input type="checkbox" checked={mtOn} disabled={!mt} onChange={(e) => commitNow({ launchLlamacppMtp: e.target.checked })} />
+                    <span>mtp {mt ? `— ${mt}` : '(none detected)'}</span>
+                  </label>
+                </div>
+              )
+            })()}
             {launchOpts?.lmstudio && (
               <div className="prompt-actions">
                 <button className="btn-accent" disabled={!!launchBusy} onClick={() => doLaunch('lmstudio')}>

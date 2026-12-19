@@ -73,7 +73,21 @@ def find_llama_server():
     return None
 
 
-def find_ggufs():
+def _gguf_kind(path):
+    """Classify a .gguf by filename: 'mmproj' (multimodal projector),
+    'mtp' (multi-token-prediction draft head), or 'model' (a real model).
+    These auxiliary files are NOT standalone models — offering them in the
+    model picker is wrong; they belong to a model and are auto-detected."""
+    name = os.path.basename(path).lower()
+    if "mmproj" in name:
+        return "mmproj"
+    stem = name[:-5] if name.endswith(".gguf") else name
+    if stem.startswith(("mtp-", "mtp_")) or stem.endswith(("-mtp", "_mtp")) or "-mtp-" in stem or "_mtp_" in stem:
+        return "mtp"
+    return "model"
+
+
+def _all_ggufs():
     out = []
     seen = set()
     for d in _GGUF_DIRS:
@@ -81,7 +95,52 @@ def find_ggufs():
             if p not in seen:
                 seen.add(p)
                 out.append(p)
-    return sorted(out)[:20]
+    return sorted(out)
+
+
+def find_ggufs():
+    """Real model files only — auxiliary mmproj/mtp files are excluded from
+    the picker (they are attached automatically by detect_aux)."""
+    return [p for p in _all_ggufs() if _gguf_kind(p) == "model"][:20]
+
+
+def _stem_tokens(path):
+    """Lowercase alnum tokens of a filename stem, minus the aux prefix."""
+    stem = Path(path).stem.lower()
+    for prefix in ("mmproj-", "mmproj_", "mtp-", "mtp_"):
+        if stem.startswith(prefix):
+            stem = stem[len(prefix):]
+    return {t for t in __import__("re").split(r"[^a-z0-9]+", stem) if t}
+
+
+def detect_aux(model_path):
+    """Find the mmproj (vision projector) and mtp (speculative draft head)
+    that belong to `model_path`, if any.
+
+    Algorithm: scan the model's own directory for .gguf files classified as
+    mmproj/mtp, then rank by token overlap with the model's stem — an exact
+    stem match wins, then the most shared tokens, then a lone candidate in
+    the same directory (the common case: one model + its aux files in one
+    folder). Returns {"mmproj": path|None, "mtp": path|None}.
+    """
+    model_dir = os.path.dirname(os.path.abspath(model_path))
+    model_tokens = _stem_tokens(model_path)
+    out = {"mmproj": None, "mtp": None}
+    for kind in ("mmproj", "mtp"):
+        cands = [p for p in _all_ggufs()
+                 if _gguf_kind(p) == kind and os.path.dirname(os.path.abspath(p)) == model_dir]
+        if not cands:
+            continue
+        if len(cands) == 1:
+            out[kind] = cands[0]
+            continue
+        # rank: exact stem match > token overlap > shortest name
+        def score(p):
+            t = _stem_tokens(p)
+            return (Path(p).stem.lower() == Path(model_path).stem.lower(),
+                    len(t & model_tokens), -len(os.path.basename(p)))
+        out[kind] = max(cands, key=score)
+    return out
 
 
 def find_lms():
@@ -109,11 +168,26 @@ def spawned_names():
     return [n for n, p in _spawned.items() if p.poll() is None]
 
 
+def _aux_enabled(setting_key):
+    """Aux-file toggle: default ON (absent setting = enabled)."""
+    return store.get_setting(setting_key) != "0"
+
+
 def options():
     """What the GUI can offer right now — capability data, never provider names."""
     lm = find_lms() is not None
+    ggufs = find_ggufs()
+    # per-model detected aux files (mmproj / mtp) so the UI can show what
+    # will be attached, and the toggles can reflect the persisted state
+    aux = {g: detect_aux(g) for g in ggufs}
     return {
-        "llamacpp": {"binary": find_llama_server(), "ggufs": find_ggufs()},
+        "llamacpp": {
+            "binary": find_llama_server(),
+            "ggufs": ggufs,
+            "aux": aux,
+            "mmproj_enabled": _aux_enabled("launch_llamacpp_mmproj"),
+            "mtp_enabled": _aux_enabled("launch_llamacpp_mtp"),
+        },
         "lmstudio": lm,
         "custom": custom_profiles(),
         "running": spawned_names(),
@@ -261,6 +335,19 @@ def launch(profile, gguf=None, ctx=8192, port=None, name=None, command=None, cwd
             # like enable_thinking) — without it llama-server silently drops
             # the tools array and every model looks toolless
             cmd = [binary, "-m", gguf, "-c", str(int(ctx or 8192)), "--port", str(port), "--jinja"]
+            # Aux files that belong to this model: mmproj (vision projector)
+            # and mtp (speculative draft head). Auto-detected from the model's
+            # directory; each is attached only when its toggle is on (default
+            # on) and the file exists. --mmproj enables multimodal; --spec-type
+            # draft-mtp + --spec-draft-model enables MTP speculative decoding.
+            aux = detect_aux(gguf)
+            aux_used = {}
+            if aux.get("mmproj") and _aux_enabled("launch_llamacpp_mmproj"):
+                cmd += ["--mmproj", aux["mmproj"]]
+                aux_used["mmproj"] = aux["mmproj"]
+            if aux.get("mtp") and _aux_enabled("launch_llamacpp_mtp"):
+                cmd += ["--spec-type", "draft-mtp", "--spec-draft-model", aux["mtp"]]
+                aux_used["mtp"] = aux["mtp"]
             store.set_setting("launch_llamacpp_gguf", gguf)  # one-click reuses what worked
             proc = _spawn("llamacpp", cmd)
             url = f"http://127.0.0.1:{port}/v1"
@@ -269,7 +356,7 @@ def launch(profile, gguf=None, ctx=8192, port=None, name=None, command=None, cwd
             # never gates saving/using it
             return {"ok": True, "url": url, "profile": "llamacpp",
                     "pid": proc.pid, "log": str(_log_path("llamacpp")),
-                    "gguf": gguf,
+                    "gguf": gguf, "aux": aux_used,
                     "health": _probe(url, timeout_s=120)}
         if profile == "lmstudio":
             if not find_lms():

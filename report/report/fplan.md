@@ -142,6 +142,32 @@ drifted — that is why the installer was stale at 0.3.2. An update checker need
 one source of truth (`APP_VERSION` in `main.py` or a root `version.txt`, stamped
 into `su1ra.iss` and the frontend by the build script).
 
+## llama.cpp aux files: mmproj + mtp auto-detect (implemented 2026-12-19)
+
+- [x] **A. Classify .gguf by filename** — `launch_profiles._gguf_kind()`:
+      `mmproj` (substring), `mtp` (prefix mtp-/mtp_, suffix -mtp/_mtp, infix
+      -mtp-/_mtp_), else `model`. `find_ggufs()` now returns models only (aux
+      files no longer pollute the picker).
+- [x] **B. `detect_aux(model_path)`** — scans the model's own directory for
+      mmproj/mtp files, ranks exact stem > token overlap > shortest name; a
+      lone candidate in the folder wins. Returns `{mmproj, mtp}` (path|None).
+      `options()` exposes `llamacpp.aux` (per-model map) + `mmproj_enabled` /
+      `mtp_enabled`.
+- [x] **C. Auto-attach on launch** — `launch()` appends `--mmproj <f>` and
+      `--spec-type draft-mtp --spec-draft-model <f>` when detected and the
+      toggle is on (default ON); result carries `aux: {mmproj, mtp}`.
+- [x] **D. Persistent frontend toggles** — settings keys
+      `launch_llamacpp_mmproj` / `launch_llamacpp_mtp` (PATCH bool, GET bool,
+      default true); SettingsModal shows a checkbox per detected aux file
+      (`mmproj — mmproj-BF16.gguf`, `mtp — mtp-gemma-4-E2B-it.gguf`), disabled
+      when none detected, saved via `commitNow` (immediate PATCH).
+- Caveat: `launch()` adopts an already-answering server on the port — in that
+  case the aux flags are NOT applied (the running server keeps its own args).
+- Harness: `report/report/repro-llamacpp-aux.py` (22 checks, ALL PASS).
+  Live-verified: `/api/provider/launch/options` on the real Downloads folder
+  returns the gemma model with both aux files; PATCH/GET round-trip and
+  persistence across a backend restart verified on a scratch port.
+
 ## v2 ideas (discussed, unapproved)
 - [ ] Browser pane: track in-iframe navigation (links clicked INSIDE a page) so summarize uses the page actually shown
 - [ ] Browser pane: "ask about this page" from chat (pane URL as context), not just the button

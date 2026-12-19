@@ -159,6 +159,7 @@ export default function App() {
   const [provider, setProvider] = useState('ollama')
   const [compat, setCompat] = useState({ baseUrl: '', apiKeySet: false, maxTokens: 0 })
   const [launchProfiles, setLaunchProfiles] = useState([])
+  const [llamacppAux, setLlamacppAux] = useState({ mmproj: true, mtp: true })
   const [websearch, setWebsearch] = useState({ api: 'searxng', searxngUrl: '', braveKeySet: false })
   const [launchMsg, setLaunchMsg] = useState('')
   const [nudge, setNudge] = useState(null) // {content} — /build suggestion
@@ -512,6 +513,10 @@ export default function App() {
         maxTokens: settingsRes.compat_max_tokens || 0,
       })
       setLaunchProfiles(Array.isArray(settingsRes.launch_profiles) ? settingsRes.launch_profiles : [])
+      setLlamacppAux({
+        mmproj: settingsRes.launch_llamacpp_mmproj !== false,
+        mtp: settingsRes.launch_llamacpp_mtp !== false,
+      })
       setWebsearch({
         api: settingsRes.websearch_api || 'searxng',
         searxngUrl: settingsRes.websearch_searxng_url || '',
@@ -1984,7 +1989,7 @@ export default function App() {
     if (updated) setConversations((prev) => prev.map((c) => (c.id === activeId ? updated : c)))
   }
 
-  async function saveSettings({ ollamaUrl, systemPrompt, systemPromptScope, temperature, contextLength, accent: newAccent, sandboxTools: sandboxPref, sandboxBackend: sandboxBackendPref, loadoutCasualModel, loadoutCodeModel, loadoutCasualCtx, loadoutCodeCtx, loadoutCasualThink, loadoutCodeThink, bgBrightness: newBrightness, bgContrast: newContrast, engine: newEngine, engineVulkan: vulkanPref, engineIgpu: igpuPref, workspaceRoot, activeProject, provider: newProvider, compatBaseUrl: newCompatUrl, compatApiKey: newCompatKey, compatMaxTokens: newCompatMax, launchProfiles: launchProfilesPref, websearchApi: newWsApi, websearchSearxngUrl: newSearxUrl, websearchBraveKey: newBraveKey }) {
+  async function saveSettings({ ollamaUrl, systemPrompt, systemPromptScope, temperature, contextLength, accent: newAccent, sandboxTools: sandboxPref, sandboxBackend: sandboxBackendPref, loadoutCasualModel, loadoutCodeModel, loadoutCasualCtx, loadoutCodeCtx, loadoutCasualThink, loadoutCodeThink, bgBrightness: newBrightness, bgContrast: newContrast, engine: newEngine, engineVulkan: vulkanPref, engineIgpu: igpuPref, workspaceRoot, activeProject, provider: newProvider, compatBaseUrl: newCompatUrl, compatApiKey: newCompatKey, compatMaxTokens: newCompatMax, launchProfiles: launchProfilesPref, launchLlamacppMmproj, launchLlamacppMtp, websearchApi: newWsApi, websearchSearxngUrl: newSearxUrl, websearchBraveKey: newBraveKey }) {
     // Autosaved on every change (no Save button) — stay open, skip invalid
     // mid-typing values instead of failing the whole patch.
     const url = (ollamaUrl || '').trim()
@@ -2027,6 +2032,8 @@ export default function App() {
       ...(newCompatKey ? { compat_api_key: newCompatKey } : {}),
       ...(newCompatMax === undefined || Number.isNaN(newCompatMax) ? {} : { compat_max_tokens: newCompatMax }),
       ...(launchProfilesPref === undefined ? {} : { launch_profiles: launchProfilesPref }),
+      ...(launchLlamacppMmproj === undefined ? {} : { launch_llamacpp_mmproj: launchLlamacppMmproj }),
+      ...(launchLlamacppMtp === undefined ? {} : { launch_llamacpp_mtp: launchLlamacppMtp }),
       ...(newWsApi === undefined ? {} : { websearch_api: newWsApi }),
       ...(newSearxUrl === undefined || !newSearxUrl ? {} : { websearch_searxng_url: newSearxUrl }),
       // write-only like compat_api_key: sent only when typed
@@ -2051,6 +2058,12 @@ export default function App() {
     if (newCompatKey) setCompat((c) => ({ ...c, apiKeySet: true }))
     if (newCompatMax !== undefined && !Number.isNaN(newCompatMax)) setCompat((c) => ({ ...c, maxTokens: newCompatMax }))
     if (launchProfilesPref !== undefined) setLaunchProfiles(launchProfilesPref)
+    if (launchLlamacppMmproj !== undefined || launchLlamacppMtp !== undefined) {
+      setLlamacppAux((a) => ({
+        mmproj: launchLlamacppMmproj !== undefined ? launchLlamacppMmproj : a.mmproj,
+        mtp: launchLlamacppMtp !== undefined ? launchLlamacppMtp : a.mtp,
+      }))
+    }
     if (vulkanPref !== undefined) setEngineVulkan(vulkanPref)
     if (igpuPref !== undefined) setEngineIgpu(igpuPref)
     if (sandboxBackendPref !== undefined) setSandboxBackend(sandboxBackendPref)
@@ -2314,6 +2327,7 @@ export default function App() {
             compatApiKeySet={compat.apiKeySet}
             compatMaxTokens={compat.maxTokens}
             launchProfiles={launchProfiles}
+            llamacppAux={llamacppAux}
             websearchApi={websearch.api}
             websearchSearxngUrl={websearch.searxngUrl}
             websearchBraveKeySet={websearch.braveKeySet}

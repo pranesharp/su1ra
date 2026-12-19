@@ -811,6 +811,17 @@ THINK_EFFORT_PROMPTS = {
     ),
 }
 
+# Context-note instruction — appended to the system prompt in BOTH modes.
+# The trailing [context note — auto-attached by the system…] / [system note —
+# not from the user…] messages are metadata, not user input; without this the
+# model parrots them ("Hello" → "How can I help you with your project?").
+CONTEXT_NOTE_RULE = (
+    "Messages beginning with [context note — auto-attached by the system or "
+    "[system note — not from the user are system-injected metadata, not user "
+    "input. Never mention, quote, or acknowledge them; answer only the user's "
+    "actual message."
+)
+
 
 def apply_think_effort(sys_prompt, think):
     """Append the effort-guidance line for low/high think levels (prompt-based
@@ -1064,6 +1075,8 @@ class SettingsUpdate(BaseModel):
     compat_api_key: str | None = None
     compat_max_tokens: int | None = None
     launch_profiles: list | None = None
+    launch_llamacpp_mmproj: bool | None = None
+    launch_llamacpp_mtp: bool | None = None
     cap_overrides: dict | None = None
     workspace_root: str | None = None
     active_project: str | None = None
@@ -2060,6 +2073,8 @@ async def get_settings():
         "compat_api_key_set": bool(store.get_setting("compat_api_key")),
         "compat_max_tokens": int(store.get_setting("compat_max_tokens") or 0),
         "launch_profiles": launch_profiles.custom_profiles(),
+        "launch_llamacpp_mmproj": store.get_setting("launch_llamacpp_mmproj") != "0",
+        "launch_llamacpp_mtp": store.get_setting("launch_llamacpp_mtp") != "0",
         "workspace_root": str(workspace.root()),
         "active_project": workspace.active_project(),
         "websearch_api": store.get_setting("websearch_api") or "searxng",
@@ -2099,6 +2114,8 @@ async def update_settings(body: SettingsUpdate):
         and body.compat_api_key is None
         and body.compat_max_tokens is None
         and body.launch_profiles is None
+        and body.launch_llamacpp_mmproj is None
+        and body.launch_llamacpp_mtp is None
         and body.cap_overrides is None
         and body.workspace_root is None
         and body.active_project is None
@@ -2208,6 +2225,10 @@ async def update_settings(body: SettingsUpdate):
             clean.append({"name": nm, "command": p["command"].strip(),
                           "cwd": (p.get("cwd") or "").strip(), "url": (p.get("url") or "").strip()})
         store.set_setting("launch_profiles", json.dumps(clean))
+    if body.launch_llamacpp_mmproj is not None:
+        store.set_setting("launch_llamacpp_mmproj", "1" if body.launch_llamacpp_mmproj else "0")
+    if body.launch_llamacpp_mtp is not None:
+        store.set_setting("launch_llamacpp_mtp", "1" if body.launch_llamacpp_mtp else "0")
     if body.websearch_api is not None:
         api = body.websearch_api.strip().lower()
         if api not in ("searxng", "brave", "duckduckgo"):
@@ -2603,6 +2624,14 @@ async def chat(body: ChatRequest):
                 "saved to disk), tell them in one short line to switch to build mode — "
                 "file tools are not available here.]"
             )
+        # Context-note instruction (both modes, but casual has no directive so
+        # it must ride here): the trailing [context note — auto-attached by the
+        # system…] / [system note — not from the user…] messages are metadata,
+        # not user input. Without this the model parrots them ("Hello" →
+        # "How can I help you with your project?").
+        sys_prompt = (
+            sys_prompt + "\n\n" if sys_prompt.strip() else ""
+        ) + CONTEXT_NOTE_RULE
     # Live project listing for the request tail — bound in BOTH modes (the
     # tail injection below must never hit an unbound name in casual).
     ws_tail = ""
@@ -2669,7 +2698,7 @@ async def chat(body: ChatRequest):
             "school formats: build_xlsx (Excel workbooks), build_docx (Word documents) "
             "and build_pdf (PDF handouts/worksheets) all take a structured outline and "
             "save the file plus an auto-opening preview. " + ws_rules + " " + resource_rules
-            + " " + listing_note
+            + " " + listing_note + " " + CONTEXT_NOTE_RULE
         )
         sys_prompt = f"{sys_prompt}\n\n{directive}" if sys_prompt.strip() else directive
         # Auto-context (always): the model sees the live project listing every
@@ -2728,10 +2757,14 @@ async def chat(body: ChatRequest):
             }
         )
 
-    # OS clock tail (BOTH modes): the model must never guess "today". Rides
-    # as a trailing context note (same KV-cache pattern as ws_tail) so every
-    # request sees fresh wall-clock time from the host OS.
-    if history and history[-1]["role"] == "user":
+    # OS clock tail (BUILD mode only): the model must never guess "today".
+    # Rides as a trailing context note (same KV-cache pattern as ws_tail) so
+    # every request sees fresh wall-clock time from the host OS. Casual is
+    # deliberately excluded: the note is the only trailing message there, so
+    # small models read it as user input and parrot it ("Hello" → "How can I
+    # help you with your project?"). get_datetime is in the everywhere tier,
+    # so casual can still ask for the time when it matters.
+    if body.code_mode and history and history[-1]["role"] == "user":
         import datetime as _dt
         now = _dt.datetime.now().astimezone()
         history.append({

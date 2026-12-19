@@ -41,7 +41,7 @@ client.patch("/api/settings", json={"active_project": "proj1"})
 calls = []
 orig_stream, orig_supports = ollama.stream_chat, ollama.model_supports_tools
 
-async def fake_stream(model, messages, system_prompt="", temperature=0.7, num_ctx=0, tools=None, think=None):
+async def fake_stream(model, messages, system_prompt="", temperature=0.7, num_ctx=0, tools=None, think=None, max_tokens=None):
     calls.append({
         "model": model, "messages": messages, "system_prompt": system_prompt,
         "temperature": temperature, "num_ctx": num_ctx, "tools": tools, "think": think,
