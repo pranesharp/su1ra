@@ -1806,8 +1806,14 @@ async def provider_launch_options():
     custom profiles, and what su1ra itself has running. Also carries the
     llama.cpp install plan (pick_build) when the binary is missing."""
     opts = launch_profiles.options()
-    if not opts.get("llamacpp"):
-        opts["install"] = engine_installer.pick_build()
+    # The install plan is ALWAYS present (never null): the first-run intro
+    # gates its [ install llama.cpp ] button on it, and a missing plan used
+    # to leave that button disabled forever on a fresh machine.
+    if not (opts.get("llamacpp") or {}).get("binary"):
+        try:
+            opts["install"] = engine_installer.pick_build()
+        except Exception as exc:  # detection must never break the options call
+            opts["install"] = {"build": "cpu", "reason": f"GPU detection failed ({exc.__class__.__name__}) — CPU build (simplest, always works)"}
     return opts
 
 

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ACCENTS, DEFAULT_ACCENT, DEFAULT_BRIGHTNESS, DEFAULT_CONTRAST, applyBackground, lightBlend } from '../theme'
 import { getBundledPrompt, getPromptFile, openPromptInEditor } from '../api'
+import EngineIntro from './EngineIntro'
 
 const CTX_STEPS = [0, 512, 1024, 2048, 4096, 8192, 12288, 16384, 24576, 32768, 49152, 50000, 65536, 131072]
 
@@ -144,7 +145,7 @@ function ModelSelect({ label, value, onChange, models }) {
   )
 }
 
-export default function SettingsModal({ status, conversation, accent, sandboxTools, sandboxBackend, model, models, loadout, view, onViewChange, bgBrightness, bgContrast, engine, engineVulkan, engineIgpu, provider, compatBaseUrl, compatApiKeySet, compatMaxTokens, launchProfiles, llamacppAux, onLaunched, workspace, defaultSystemPrompt, defaultSystemPromptCasual, mode, onSave, onClose, onOpenModels, onServerChanged, websearchApi, websearchSearxngUrl, websearchBraveKeySet }) {
+export default function SettingsModal({ status, conversation, accent, sandboxTools, sandboxBackend, model, models, loadout, view, onViewChange, bgBrightness, bgContrast, engine, engineVulkan, engineIgpu, provider, compatBaseUrl, compatApiKeySet, compatMaxTokens, launchProfiles, llamacppAux, onLaunched, workspace, defaultSystemPrompt, defaultSystemPromptCasual, mode, onSave, onClose, onOpenModels, onServerChanged, onLaunchServer, websearchApi, websearchSearxngUrl, websearchBraveKeySet }) {
   const [ollamaUrl, setOllamaUrl] = useState(status?.url || 'http://localhost:11434')
   // which SERVER su1ra talks to (ollama native | any OpenAI-compatible /v1).
   // NOT the `engine` prop below — that stays the ollama DEVICE selector.
@@ -741,23 +742,26 @@ export default function SettingsModal({ status, conversation, accent, sandboxToo
           <div className="hub-title">Inference provider</div>
           <div className="hub-sub">which server su1ra talks to — ollama, or any OpenAI-compatible /v1 server (llama.cpp, LM Studio, vLLM, Strata...)</div>
         </div>
-        <label>
-          <span>Provider</span>
-          <div className="think-toggle">
-            <button
-              className={`btn-ghost${providerSel === 'ollama' ? ' on' : ''}`}
-              onClick={() => { setProviderSel('ollama'); commitNow({ provider: 'ollama' }) }}
-            >
-              [ ollama ]
-            </button>
-            <button
-              className={`btn-ghost${providerSel === 'openai_compat' ? ' on' : ''}`}
-              onClick={() => { setProviderSel('openai_compat'); commitNow({ provider: 'openai_compat', compatBaseUrl: compatUrl.trim() }) }}
-            >
-              [ openai-compatible ]
-            </button>
-          </div>
-        </label>
+        <EngineIntro
+          compact
+          status={status}
+          initialEngine={providerSel === 'openai_compat' ? 'custom' : 'ollama'}
+          initialUrl={compatUrl}
+          initialKeySet={compatApiKeySet}
+          onChooseProvider={(name, opts = {}) => {
+            setProviderSel(name)
+            if (opts.baseUrl) setCompatUrl(opts.baseUrl)
+            commitNow({
+              provider: name,
+              ...(opts.baseUrl ? { compatBaseUrl: opts.baseUrl } : {}),
+              ...(opts.apiKey ? { compatApiKey: opts.apiKey } : {}),
+            })
+            onServerChanged?.()
+          }}
+          onLaunchServer={onLaunchServer}
+          onResolved={onServerChanged}
+          launchMsg={launchMsg}
+        />
         {providerSel === 'openai_compat' && (
           <div>
             <label>

@@ -1974,6 +1974,17 @@ export default function App() {
     }
   }
 
+  // first-run intro picked an engine: persist the provider choice (and the
+  // custom server url/key when given) so the next boot lands on the right
+  // server without touching /settings.
+  async function chooseProvider(providerName, opts = {}) {
+    await saveSettings({
+      provider: providerName,
+      ...(opts.baseUrl ? { compatBaseUrl: opts.baseUrl } : {}),
+      ...(opts.apiKey ? { compatApiKey: opts.apiKey } : {}),
+    })
+  }
+
   // nudge: switch to build mode AND re-send the same ask there
   async function acceptNudge() {
     if (!nudge) return
@@ -2200,7 +2211,7 @@ export default function App() {
             )}
           </div>
         </header>
-        <ChatView messages={messages} status={status} streaming={streaming} showStats={showStats} onLoadToIde={loadToIde} onRunCode={runInIde} onDownloadArtifact={downloadArtifact} onOpenArtifact={openArtifact} onOllamaReady={refreshStatus} onResendFrom={resendFrom} onLaunchServer={launchServer} launchMsg={launchMsg} onOpenSettings={() => setSettingsOpen(true)} />
+        <ChatView messages={messages} status={status} streaming={streaming} showStats={showStats} onLoadToIde={loadToIde} onRunCode={runInIde} onDownloadArtifact={downloadArtifact} onOpenArtifact={openArtifact} onOllamaReady={refreshStatus} onResendFrom={resendFrom} onLaunchServer={launchServer} onChooseProvider={chooseProvider} launchMsg={launchMsg} onOpenSettings={() => setSettingsOpen(true)} />
         {updateInfo && updateDismissed !== updateKey(updateInfo) && (
           <div className="nudge-bar" role="status">
             <div className="nudge-row">
@@ -2345,6 +2356,7 @@ export default function App() {
             websearchSearxngUrl={websearch.searxngUrl}
             websearchBraveKeySet={websearch.braveKeySet}
             onLaunched={onCompatLaunched}
+            onLaunchServer={launchServer}
             onServerChanged={refreshStatus}
             accent={accent}
             sandboxTools={sandboxTools}
