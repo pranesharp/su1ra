@@ -105,6 +105,111 @@ def find_ggufs():
     return [p for p in _all_ggufs() if _gguf_kind(p) == "model"][:20]
 
 
+def _roots():
+    """Filesystem roots for the model browser: every drive on Windows
+    (C:\\, D:\\, E:\\ ...), / on POSIX. Never raises."""
+    if os.name == "nt":
+        try:
+            import string
+            return [f"{d}:\\" for d in string.ascii_uppercase if os.path.isdir(f"{d}:\\")]
+        except Exception:
+            return ["C:\\"]
+    return ["/"]
+
+
+def browse_dir(path=None):
+    """List one directory for the model file browser: subfolders + .gguf
+    files (with sizes). `path` empty/None -> the roots list. Returns
+    {path, parent, roots, dirs:[{name,path}], files:[{name,path,size,
+    kind}], error?}. Never raises."""
+    out = {"path": "", "parent": None, "roots": _roots(), "dirs": [], "files": []}
+    if not path:
+        return out
+    try:
+        p = Path(path).expanduser()
+        if not p.is_dir():
+            out["error"] = f"not a folder: {path}"
+            return out
+        p = p.resolve()
+        out["path"] = str(p)
+        parent = p.parent
+        out["parent"] = None if str(parent) == str(p) else str(parent)
+        dirs, files = [], []
+        with os.scandir(p) as it:
+            for e in it:
+                try:
+                    if e.is_dir(follow_symlinks=False):
+                        dirs.append({"name": e.name, "path": e.path})
+                    elif e.name.lower().endswith(".gguf"):
+                        files.append({"name": e.name, "path": e.path,
+                                      "size": e.stat().st_size,
+                                      "kind": _gguf_kind(e.name)})
+                except OSError:
+                    continue
+        dirs.sort(key=lambda d: d["name"].lower())
+        files.sort(key=lambda f: f["name"].lower())
+        out["dirs"], out["files"] = dirs, files
+    except Exception as exc:
+        out["error"] = f"{exc.__class__.__name__}: {exc}"
+    return out
+
+
+def search_ggufs(root, query="", limit=200):
+    """Recursive .gguf search under `root` (a folder or a drive) filtered by
+    `query` (case-insensitive substring of the filename). Skips hidden /
+    system dirs and stops at `limit` hits. Returns {root, results:[{name,
+    path, size, kind}], truncated}. Never raises."""
+    out = {"root": str(root or ""), "results": [], "truncated": False}
+    if not root:
+        return out
+    q = (query or "").strip().lower()
+    skip = {"$recycle.bin", "system volume information", "windows", "program files",
+            "program files (x86)", "programdata", "node_modules", ".git",
+            "__pycache__", "appdata"}
+    try:
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [d for d in dirnames
+                           if not d.startswith(".") and d.lower() not in skip]
+            for fn in filenames:
+                if not fn.lower().endswith(".gguf"):
+                    continue
+                if q and q not in fn.lower():
+                    continue
+                full = os.path.join(dirpath, fn)
+                try:
+                    size = os.path.getsize(full)
+                except OSError:
+                    size = 0
+                out["results"].append({"name": fn, "path": full, "size": size,
+                                       "kind": _gguf_kind(fn)})
+                if len(out["results"]) >= limit:
+                    out["truncated"] = True
+                    return out
+    except Exception as exc:
+        out["error"] = f"{exc.__class__.__name__}: {exc}"
+    return out
+
+
+def gguf_info(path):
+    """Everything the launch UI needs for ONE picked .gguf (not only the
+    auto-scanned ones): kind, size, aux files, engram, trained context."""
+    try:
+        p = str(Path(path).expanduser().resolve())
+        if not os.path.isfile(p):
+            return {"path": p, "error": "file not found"}
+        return {
+            "path": p,
+            "name": os.path.basename(p),
+            "size": os.path.getsize(p),
+            "kind": _gguf_kind(p),
+            "aux": detect_aux(p),
+            "engram": engram_info(p),
+            "context_length": gguf_context_length(p),
+        }
+    except Exception as exc:
+        return {"path": str(path), "error": f"{exc.__class__.__name__}: {exc}"}
+
+
 def _stem_tokens(path):
     """Lowercase alnum tokens of a filename stem, minus the aux prefix."""
     stem = Path(path).stem.lower()
@@ -128,8 +233,14 @@ def detect_aux(model_path):
     model_tokens = _stem_tokens(model_path)
     out = {"mmproj": None, "mtp": None}
     for kind in ("mmproj", "mtp"):
-        cands = [p for p in _all_ggufs()
-                 if _gguf_kind(p) == kind and os.path.dirname(os.path.abspath(p)) == model_dir]
+        # scan the model's OWN directory — a model picked through the file
+        # browser can live on any drive, outside the auto-scanned folders
+        try:
+            siblings = [os.path.join(model_dir, n) for n in os.listdir(model_dir)
+                        if n.lower().endswith(".gguf")]
+        except OSError:
+            siblings = []
+        cands = [p for p in siblings if _gguf_kind(p) == kind]
         if not cands:
             continue
         if len(cands) == 1:

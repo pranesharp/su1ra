@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ACCENTS, DEFAULT_ACCENT, DEFAULT_BRIGHTNESS, DEFAULT_CONTRAST, applyBackground, lightBlend } from '../theme'
 import { getBundledPrompt, getPromptFile, openPromptInEditor } from '../api'
 import EngineIntro from './EngineIntro'
+import GgufBrowser from './GgufBrowser'
 
 const CTX_STEPS = [0, 512, 1024, 2048, 4096, 8192, 12288, 16384, 24576, 32768, 49152, 50000, 65536, 131072]
 
@@ -278,12 +279,26 @@ export default function SettingsModal({ status, conversation, accent, sandboxToo
   const [newProf, setNewProf] = useState({ name: '', command: '', cwd: '', url: '' })
   const [launchGguf, setLaunchGguf] = useState('')
   const [launchCtx, setLaunchCtx] = useState('8192')
+  const [browserOpen, setBrowserOpen] = useState(false)
+  const [pickedInfo, setPickedInfo] = useState(null)
 
   // launch options (binaries, ggufs) — fetched when the compat panel shows
   useEffect(() => {
     if (providerSel !== 'openai_compat' || launchOpts) return
     fetch('/api/provider/launch/options').then((r) => r.json()).then(setLaunchOpts).catch(() => {})
   }, [providerSel, launchOpts])
+
+  // a model picked through the file browser (not in the scanned list):
+  // fetch its aux/engram/context info so the toggles show the real state
+  useEffect(() => {
+    if (!launchGguf) { setPickedInfo(null); return }
+    let alive = true
+    fetch(`/api/provider/gguf/info?path=${encodeURIComponent(launchGguf)}`)
+      .then((r) => r.json())
+      .then((j) => { if (alive) setPickedInfo(j) })
+      .catch(() => {})
+    return () => { alive = false }
+  }, [launchGguf])
 
   async function doLaunch(profile, extra = {}) {
     setLaunchBusy(profile)
@@ -813,7 +828,7 @@ export default function SettingsModal({ status, conversation, accent, sandboxToo
             </div>
             {launchOpts?.llamacpp?.binary && (
               <label>
-                <span>llama.cpp — model file (.gguf){launchOpts.llamacpp.ggufs.length > 1 ? '' : launchOpts.llamacpp.ggufs.length === 1 ? '' : ' — none found (~/models, ~/Downloads, ~/.cache/llama.cpp)'}</span>
+                <span>llama.cpp — model file (.gguf){launchOpts.llamacpp.ggufs.length > 1 ? '' : launchOpts.llamacpp.ggufs.length === 1 ? '' : ' — none found in the usual folders; use [ browse ] to pick one from any drive'}</span>
                 <div className="slider-row" style={{ gap: 8 }}>
                   <select
                     value={launchGguf}
@@ -822,7 +837,11 @@ export default function SettingsModal({ status, conversation, accent, sandboxToo
                   >
                     <option value="">(first found)</option>
                     {launchOpts.llamacpp.ggufs.map((g) => <option key={g} value={g}>{g.split('/').pop()}</option>)}
+                    {launchGguf && !launchOpts.llamacpp.ggufs.includes(launchGguf) && (
+                      <option value={launchGguf}>{launchGguf.split(/[\\/]/).pop()}</option>
+                    )}
                   </select>
+                  <button className="btn-ghost" onClick={() => setBrowserOpen(true)} title="browse drives and folders for a .gguf">[ browse ]</button>
                   <input
                     type="text"
                     value={launchCtx}
@@ -834,12 +853,21 @@ export default function SettingsModal({ status, conversation, accent, sandboxToo
                     {launchBusy === 'llamacpp' ? '[ ... ]' : '[ start ]'}
                   </button>
                 </div>
+                {launchGguf && <span className="prompt-note" style={{ margin: 0, wordBreak: 'break-all' }}>// {launchGguf}</span>}
               </label>
+            )}
+            {browserOpen && (
+              <GgufBrowser
+                initialPath={launchGguf ? launchGguf.replace(/[\\/][^\\/]*$/, '') : ''}
+                onPick={(p) => { setLaunchGguf(p); setBrowserOpen(false) }}
+                onClose={() => setBrowserOpen(false)}
+              />
             )}
             {launchOpts?.llamacpp?.binary && (() => {
               const sel = launchGguf || launchOpts.llamacpp.ggufs[0] || ''
-              const aux = sel ? (launchOpts.llamacpp.aux || {})[sel] || {} : {}
-              const eng = sel ? (launchOpts.llamacpp.engram || {})[sel] || {} : {}
+              const fromBrowser = pickedInfo && pickedInfo.path === sel
+              const aux = fromBrowser ? (pickedInfo.aux || {}) : (sel ? (launchOpts.llamacpp.aux || {})[sel] || {} : {})
+              const eng = fromBrowser ? (pickedInfo.engram || {}) : (sel ? (launchOpts.llamacpp.engram || {})[sel] || {} : {})
               const mm = aux.mmproj ? aux.mmproj.split('/').pop() : ''
               const mt = aux.mtp ? aux.mtp.split('/').pop() : ''
               const mmOn = llamacppAux?.mmproj !== false

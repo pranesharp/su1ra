@@ -1817,6 +1817,25 @@ async def provider_launch_options():
     return opts
 
 
+@app.get("/api/provider/gguf/browse")
+async def provider_gguf_browse(path: str = ""):
+    """Model file browser: list drives/folders/.gguf files for a path.
+    Empty path -> the roots (all drives on Windows)."""
+    return launch_profiles.browse_dir(path or None)
+
+
+@app.get("/api/provider/gguf/search")
+async def provider_gguf_search(root: str = "", q: str = "", limit: int = 200):
+    """Recursive .gguf search under a folder or drive (e.g. E:\\)."""
+    return launch_profiles.search_ggufs(root, q, max(1, min(int(limit or 200), 1000)))
+
+
+@app.get("/api/provider/gguf/info")
+async def provider_gguf_info(path: str = ""):
+    """Aux/engram/context info for one picked .gguf (not only scanned ones)."""
+    return launch_profiles.gguf_info(path)
+
+
 @app.post("/api/engine/install/llamacpp")
 async def engine_install_llamacpp():
     """One-click llama.cpp install (build chosen by hardware detection) —

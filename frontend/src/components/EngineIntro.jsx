@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import GgufBrowser from './GgufBrowser'
 
 // Engine picker: choose the inference engine su1ra talks to.
 //   ollama   - native Ollama (install / start / pull models)
@@ -66,6 +67,8 @@ export default function EngineIntro({
   const [customUrl, setCustomUrl] = useState(initialUrl || 'http://127.0.0.1:8080/v1')
   const [customKey, setCustomKey] = useState('')
   const [testMsg, setTestMsg] = useState('')
+  const [ggufPick, setGgufPick] = useState('')
+  const [browserOpen, setBrowserOpen] = useState(false)
   const ctrl = useRef(null)
 
   // Capability data for the picker: what is installed / installable right now.
@@ -173,7 +176,7 @@ export default function EngineIntro({
   async function launchLlamacpp() {
     setBusy('llamacpp-launch')
     setError('')
-    const res = await onLaunchServer?.('llamacpp')
+    const res = await onLaunchServer?.('llamacpp', ggufPick ? { gguf: ggufPick } : {})
     if (res?.ok) setDone('llamacpp')
     else if (res?.error) setError(res.error)
     setBusy('')
@@ -293,6 +296,24 @@ export default function EngineIntro({
           {llamaBinary ? (
             <>
               <p className="prompt-note">// llama-server found — start it with a .gguf model</p>
+              <div className="engine-custom-row">
+                <input
+                  type="text"
+                  spellCheck={false}
+                  value={ggufPick}
+                  onChange={(e) => setGgufPick(e.target.value)}
+                  placeholder="model file path (or leave empty for the first found)"
+                  title="the .gguf to launch — pick it from any drive with [ browse ]"
+                />
+                <button className="btn-ghost" onClick={() => setBrowserOpen(true)}>[ browse ]</button>
+              </div>
+              {browserOpen && (
+                <GgufBrowser
+                  initialPath={ggufPick ? ggufPick.replace(/[\\/][^\\/]*$/, '') : ''}
+                  onPick={(p) => { setGgufPick(p); setBrowserOpen(false) }}
+                  onClose={() => setBrowserOpen(false)}
+                />
+              )}
               <button className="btn-accent" onClick={launchLlamacpp} disabled={busy === 'llamacpp-launch'}>
                 {busy === 'llamacpp-launch' ? '[ starting... ]' : '[ start llama-server ]'}
               </button>
