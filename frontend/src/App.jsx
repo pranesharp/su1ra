@@ -163,6 +163,10 @@ export default function App() {
   const [launchMsg, setLaunchMsg] = useState('')
   const [nudge, setNudge] = useState(null) // {content} — /build suggestion
   const [purgeArmed, setPurgeArmed] = useState(false) // /purge confirm banner
+  const [updateInfo, setUpdateInfo] = useState(null) // {latest, url, notes} when newer
+  const [updateDismissed, setUpdateDismissed] = useState(() => {
+    try { return localStorage.getItem('su1ra_update_dismissed') || '' } catch { return '' }
+  })
   const [titleEditing, setTitleEditing] = useState(false)
   const [titleDraft, setTitleDraft] = useState('')
   const [engineVulkan, setEngineVulkan] = useState(false)
@@ -544,6 +548,21 @@ export default function App() {
       bootedRef.current = true
     }
     boot()
+  }, [])
+
+  // In-app update check: one silent call at boot (the backend caches for an
+  // hour). ok=false (offline / API error) simply shows nothing.
+  useEffect(() => {
+    let alive = true
+    api
+      .checkUpdate()
+      .then((u) => {
+        if (!alive || !u || !u.ok || !u.latest) return
+        if (u.latest.replace(/^v/, '') === String(u.current || '').replace(/^v/, '')) return
+        setUpdateInfo(u)
+      })
+      .catch(() => { /* offline or backend hiccup — no banner */ })
+    return () => { alive = false }
   }, [])
 
   useEffect(() => {
@@ -2159,6 +2178,28 @@ export default function App() {
           </div>
         </header>
         <ChatView messages={messages} status={status} streaming={streaming} showStats={showStats} onLoadToIde={loadToIde} onRunCode={runInIde} onDownloadArtifact={downloadArtifact} onOpenArtifact={openArtifact} onOllamaReady={refreshStatus} onResendFrom={resendFrom} onLaunchServer={launchServer} launchMsg={launchMsg} onOpenSettings={() => setSettingsOpen(true)} />
+        {updateInfo && updateDismissed !== updateInfo.latest && (
+          <div className="nudge-bar" role="status">
+            <div className="nudge-row">
+              <span className="prompt-note">
+                update available — v{String(updateInfo.latest).replace(/^v/, '')} (you have v{updateInfo.current})
+              </span>
+              <button
+                className="btn-accent"
+                onClick={() => {
+                  if (updateInfo.url) window.open(updateInfo.url, '_blank')
+                }}
+              >[ download update ]</button>
+              <button
+                className="btn-ghost"
+                onClick={() => {
+                  setUpdateDismissed(updateInfo.latest)
+                  try { localStorage.setItem('su1ra_update_dismissed', updateInfo.latest) } catch { /* storage unavailable */ }
+                }}
+              >[ dismiss ]</button>
+            </div>
+          </div>
+        )}
         {(nudge || purgeArmed) && (
           <div className="nudge-bar" role="status">
             {nudge && (

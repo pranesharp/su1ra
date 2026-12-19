@@ -104,6 +104,44 @@ Living list — newest on top. Checked items move to `session-log.md` when built
 - [ ] README screenshots: still 2026-10-06 era — casual chat + build mode +
       the new engine picker/launch buttons deserve fresh ones
 
+## Updates without a full re-download (discussed 2026-12-19, not started)
+
+Two separate problems: (1) NOTIFICATION that a new version exists (cheap),
+(2) DELIVERY of the new bytes (expensive). Solve #1 first.
+
+- [ ] **A. In-app update check against GitHub Releases — recommended first step (~1h).**
+      Add `APP_VERSION` constant to `main.py`; `GET /api/update/check` fetches
+      `https://api.github.com/repos/pranesharp/su1ra/releases/latest` (5s timeout,
+      1h cache), compares `tag_name` to the constant, returns
+      `{current, latest, url, notes}`. Dismissible banner in `App.jsx` when
+      `latest != current` → `[ download v0.3.4 ]`. Still a full 30 MB re-download,
+      but users know an update exists.
+- [ ] **B. Inno Setup built-ins** — limited; worse UX than an in-app banner. Skip.
+- [ ] **C. Real deltas:**
+      - C1 file-level diff updater (~1 day, ~2 MB typical update) — DON'T hand-roll;
+        a half-applied custom updater bricks installs.
+      - C2 **Velopack** (maintained Squirrel successor) — wraps the existing
+        PyInstaller one-folder output, produces Setup + delta packages,
+        `UpdateManager` API (`checkForUpdates`/`downloadUpdates`/
+        `applyUpdatesAndRestart`). Deltas typically 1–5 MB. Half a day to wire
+        into `build-windows.bat`. The only option that gives real deltas without
+        writing an updater from scratch.
+      - C3 MSIX / App Installer — Windows-native background updates but painful
+        to package a PyInstaller app. Not worth it solo.
+- [ ] **D. Portable zip as primary artifact** — no installer for updates; unzip
+      over the old folder (what llama.cpp itself does). Removes the "run
+      setup.exe again" friction; doesn't reduce bytes.
+
+**Recommendation:** (1) now — `APP_VERSION` + `/api/update/check` + banner;
+(2) next — wire Velopack into `build-windows.bat` so the banner's update button
+does a delta + restart; (3) never — hand-rolled diff updater or MSIX.
+
+**Prerequisite:** the version is duplicated in three places
+(`frontend/package.json`, `App.jsx` brand-ver, `packaging/su1ra.iss`) and they
+drifted — that is why the installer was stale at 0.3.2. An update checker needs
+one source of truth (`APP_VERSION` in `main.py` or a root `version.txt`, stamped
+into `su1ra.iss` and the frontend by the build script).
+
 ## v2 ideas (discussed, unapproved)
 - [ ] Browser pane: track in-iframe navigation (links clicked INSIDE a page) so summarize uses the page actually shown
 - [ ] Browser pane: "ask about this page" from chat (pane URL as context), not just the button

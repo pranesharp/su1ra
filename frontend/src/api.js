@@ -58,6 +58,11 @@ export async function pullModel(model, onEvent, signal) {
 
 export const getSettings = () => getJSON('/api/settings')
 
+// In-app update check (GitHub Releases). Never throws on the caller's side
+// when the check cannot run — the backend answers {ok:false} instead.
+export const checkUpdate = (force = false) =>
+  getJSON(`/api/update/check${force ? '?force=1' : ''}`)
+
 export const getConversations = () => getJSON('/api/conversations')
 
 export const getConversation = (id) => getJSON(`/api/conversations/${id}`)

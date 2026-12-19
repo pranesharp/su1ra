@@ -1,5 +1,5 @@
 #define AppName "Su1ra"
-#define AppVersion "0.3.2"
+#define AppVersion "0.3.3"
 #define AppPublisher "ganpat"
 
 [Setup]

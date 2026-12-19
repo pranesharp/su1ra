@@ -33,6 +33,7 @@ import puller
 import runner
 import sandbox
 import store
+import updates
 import workspace
 
 if os.name == "posix":
@@ -1079,6 +1080,13 @@ class RunRequest(BaseModel):
 class RunInput(BaseModel):
     run_id: str
     text: str
+
+
+@app.get("/api/update/check")
+async def update_check(force: bool = False):
+    """In-app update check: compares APP_VERSION against the latest GitHub
+    release. Never raises — ok=False means "could not check" (offline etc.)."""
+    return await updates.check(force=force)
 
 
 @app.get("/api/status")

@@ -1,0 +1,145 @@
+"""In-app update check harness.
+
+Covers: version comparison (is_newer), the /api/update/check route with a
+mocked GitHub Releases response (newer / same / older / error / cache),
+and the no-network failure path (ok=False, never raises). No real network.
+
+Run:  XDG_DATA_HOME=$(mktemp -d) .venv/bin/python report/report/repro-update-check.py
+"""
+import json
+import os
+import sys
+import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+TMP = tempfile.mkdtemp(prefix="su1ra-update-")
+os.environ["XDG_DATA_HOME"] = TMP
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "backend"))
+
+fails = []
+
+
+def check(name, cond, extra=""):
+    print(("PASS " if cond else "FAIL "), name, extra)
+    if not cond:
+        fails.append(name)
+
+
+# ---- mock GitHub Releases API ----
+class H(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    payload = None
+    code = 200
+
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        body = json.dumps(H.payload or {}).encode()
+        self.send_response(H.code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+server = ThreadingHTTPServer(("127.0.0.1", 0), H)
+PORT = server.server_address[1]
+threading.Thread(target=server.serve_forever, daemon=True).start()
+MOCK = f"http://127.0.0.1:{PORT}/releases/latest"
+
+import updates
+
+updates.RELEASES_URL = MOCK  # pin the module attr — the harness never touches the live web
+
+# ---- pure version comparison ----
+check("APP_VERSION is a version string", isinstance(updates.APP_VERSION, str) and updates.APP_VERSION.count(".") >= 1)
+check("newer patch -> True", updates.is_newer("v0.3.4", "0.3.3") is True)
+check("same -> False", updates.is_newer("v0.3.3", "0.3.3") is False)
+check("older -> False", updates.is_newer("v0.3.2", "0.3.3") is False)
+check("minor bump -> True", updates.is_newer("v0.4.0", "0.3.3") is True)
+check("major bump -> True", updates.is_newer("v1.0.0", "0.3.3") is True)
+check("unparseable tag falls back to inequality", updates.is_newer("nightly", "0.3.3") is True)
+check("empty tag -> False", updates.is_newer("", "0.3.3") is False)
+
+
+def run(coro):
+    import asyncio
+    return asyncio.run(coro)
+
+
+# ---- route: newer release ----
+H.code, H.payload = 200, {
+    "tag_name": "v0.3.4",
+    "html_url": "https://github.com/pranesharp/su1ra/releases/tag/v0.3.4",
+    "body": "fixes",
+    "assets": [{"name": "Su1ra-setup-x64.exe",
+                "browser_download_url": "https://github.com/pranesharp/su1ra/releases/download/v0.3.4/Su1ra-setup-x64.exe"}],
+}
+updates._cache["data"] = None
+r = run(updates.check(force=True))
+check("newer release: ok", r["ok"] is True)
+check("newer release: latest tag", r["latest"] == "v0.3.4")
+check("newer release: exe asset url preferred", r["url"].endswith("Su1ra-setup-x64.exe"))
+check("newer release: notes carried", r["notes"] == "fixes")
+check("newer release: is_newer true", updates.is_newer(r["latest"], r["current"]) is True)
+
+# ---- route: same release -> no banner ----
+H.payload = {"tag_name": "v0.3.3", "html_url": "https://x", "body": "", "assets": []}
+updates._cache["data"] = None
+r = run(updates.check(force=True))
+check("same release: ok, not newer", r["ok"] is True and updates.is_newer(r["latest"], r["current"]) is False)
+
+# ---- route: older release -> no banner ----
+H.payload = {"tag_name": "v0.3.2", "html_url": "https://x", "body": "", "assets": []}
+updates._cache["data"] = None
+r = run(updates.check(force=True))
+check("older release: not newer", updates.is_newer(r["latest"], r["current"]) is False)
+
+# ---- route: no exe asset -> falls back to html_url ----
+H.payload = {"tag_name": "v0.3.4", "html_url": "https://github.com/pranesharp/su1ra/releases/tag/v0.3.4", "body": "", "assets": []}
+updates._cache["data"] = None
+r = run(updates.check(force=True))
+check("no exe asset -> html_url fallback", r["url"] == "https://github.com/pranesharp/su1ra/releases/tag/v0.3.4")
+
+# ---- route: API error -> ok False, never raises ----
+H.code, H.payload = 500, {"message": "boom"}
+updates._cache["data"] = None
+r = run(updates.check(force=True))
+check("API 500 -> ok False, no raise", r["ok"] is False and r["latest"] is None)
+
+# ---- route: unreachable host -> ok False ----
+updates.RELEASES_URL = "http://127.0.0.1:1/releases/latest"
+updates._cache["data"] = None
+r = run(updates.check(force=True))
+check("unreachable -> ok False, no raise", r["ok"] is False)
+
+# ---- cache: second call within TTL does not refetch ----
+updates.RELEASES_URL = MOCK
+H.code, H.payload = 200, {"tag_name": "v0.3.4", "html_url": "https://x", "body": "", "assets": []}
+updates._cache["data"] = None
+first = run(updates.check(force=True))
+H.payload = {"tag_name": "v9.9.9", "html_url": "https://x", "body": "", "assets": []}
+second = run(updates.check(force=False))
+check("cache: second call serves cached result", second["latest"] == first["latest"] == "v0.3.4")
+third = run(updates.check(force=True))
+check("cache: force=1 refetches", third["latest"] == "v9.9.9")
+
+# ---- route through the app ----
+from fastapi.testclient import TestClient
+import main
+client = TestClient(main.app)
+H.payload = {"tag_name": "v0.3.4", "html_url": "https://x", "body": "notes", "assets": []}
+updates._cache["data"] = None
+resp = client.get("/api/update/check?force=1")
+check("GET /api/update/check -> 200", resp.status_code == 200)
+j = resp.json()
+check("route returns current + latest", j.get("current") == updates.APP_VERSION and j.get("latest") == "v0.3.4")
+check("route ok true", j.get("ok") is True)
+
+server.shutdown()
+import shutil
+shutil.rmtree(TMP, ignore_errors=True)
+print(f"\n{'ALL PASS' if not fails else f'{len(fails)} FAIL: {fails}'}")
+sys.exit(1 if fails else 0)
