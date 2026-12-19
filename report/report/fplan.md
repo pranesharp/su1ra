@@ -109,6 +109,10 @@ Living list — newest on top. Checked items move to `session-log.md` when built
 Two separate problems: (1) NOTIFICATION that a new version exists (cheap),
 (2) DELIVERY of the new bytes (expensive). Solve #1 first.
 
+- [x] **A. In-app update check against GitHub Releases — DONE 2026-12-19, commit
+      `277af4c`** (`backend/updates.py`, `GET /api/update/check`, App.jsx
+      dismissible banner; harness repro-update-check.py 23/23). The original
+      spec follows.
 - [ ] **A. In-app update check against GitHub Releases — recommended first step (~1h).**
       Add `APP_VERSION` constant to `main.py`; `GET /api/update/check` fetches
       `https://api.github.com/repos/pranesharp/su1ra/releases/latest` (5s timeout,
@@ -167,6 +171,15 @@ into `su1ra.iss` and the frontend by the build script).
   Live-verified: `/api/provider/launch/options` on the real Downloads folder
   returns the gemma model with both aux files; PATCH/GET round-trip and
   persistence across a backend restart verified on a scratch port.
+- [x] **E. Context labels (commit `b5c1e4a`)** — `server_context` (llama.cpp
+      /props n_ctx = launch `-c`) vs `max_context` (TRAINED window from the
+      GGUF header `<arch>.context_length`, `gguf_context_length()`; /v1/models
+      fallback). `/api/model/ctx` + `/api/model/caps` return both; SettingsModal
+      shows "trained 128k" + a separate "// server context: 8k" line and warns
+      only above the trained window. `registry.reset_cache()` on a
+      compat_max_tokens PATCH + `get_engine()` re-syncs `max_tokens_default`
+      (the stale 512 cap that truncated gemma at exactly 512 tokens).
+      NOT yet click-verified in the running app.
 
 ## v2 ideas (discussed, unapproved)
 - [ ] Browser pane: track in-iframe navigation (links clicked INSIDE a page) so summarize uses the page actually shown
