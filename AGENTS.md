@@ -591,6 +591,19 @@ wipes everything) · /clear (current chat messages only, chat + settings kept) �
   custom server — ChatView empty state + SettingsModal provider panel).
   Details: the Layout + /build sections above; `report/report/fplan.md` has the
   per-feature boxes; `report/report/session-log.md` has the full account.
+- **Model file browser (2026-12-20):** `GgufBrowser.jsx` (`[ browse ]` in the
+  llama.cpp launcher in SettingsModal + EngineIntro) lists every drive root,
+  navigates folders, shows `.gguf` files with size/kind, and does a recursive
+  search (`root` + query). Backend: `launch_profiles.browse_dir()`,
+  `search_ggufs(root, query, limit)` (skips hidden/system dirs, cap 200),
+  `gguf_info(path)` (aux/engram/context for any picked file); routes
+  `GET /api/provider/gguf/browse|search|info`. `detect_aux` now scans the
+  model's OWN directory (not just the auto-scanned folders), so a model on
+  `E:\` finds its mmproj/mtp next to it. Harness: `repro-gguf-browser.py`.
+- **launch() path validation (2026-12-20):** `launch()` rejects a folder path
+  (`'E:\models' is a folder — pick the .gguf file inside it`) and a non-.gguf
+  file with a clear error; fallback to `find_ggufs()[0]` only when no path was
+  given. (A folder handed to llama-server `-m` fails as "Permission denied".)
 - **Harnesses** (in `report/report/`, run with
   `XDG_DATA_HOME=$(mktemp -d) APPDATA=$(mktemp -d) .venv/Scripts/python.exe
   report/report/<name>.py` on Windows): repro-engines-{adapter,commands,launch,
