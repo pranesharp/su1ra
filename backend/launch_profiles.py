@@ -582,6 +582,10 @@ def launch(profile, gguf=None, ctx=8192, port=None, name=None, command=None, cwd
                 return {"ok": False, "error": "llama-server is already running (su1ra started it) — /eject first"}
             if not gguf:
                 gguf = store.get_setting("launch_llamacpp_gguf") or None
+            if gguf and os.path.isdir(gguf):
+                return {"ok": False, "error": f"'{gguf}' is a folder — pick the .gguf file inside it (e.g. {os.path.join(gguf, '<name>.gguf')})"}
+            if gguf and os.path.isfile(gguf) and not gguf.lower().endswith(".gguf"):
+                return {"ok": False, "error": f"'{gguf}' is not a .gguf model file"}
             if not gguf or not os.path.isfile(gguf):
                 ggufs = find_ggufs()
                 if not ggufs:
