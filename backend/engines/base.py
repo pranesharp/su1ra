@@ -38,7 +38,8 @@ class Capabilities(TypedDict, total=False):
     tools: bool
     thinking: bool
     vision: bool
-    max_context: int
+    max_context: int      # the model's TRAINED context window
+    server_context: int   # the server's launch-time working context (llama.cpp -c)
 
 
 class HealthResult(TypedDict, total=False):

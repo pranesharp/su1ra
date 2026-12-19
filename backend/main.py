@@ -1168,6 +1168,7 @@ async def model_caps(model: str, refresh: bool = False):
         overrides = {}
     return {"tools": bool(caps.get("tools")), "vision": bool(caps.get("vision")),
             "thinking": bool(caps.get("thinking")), "max_context": caps.get("max_context") or 0,
+            "server_context": caps.get("server_context") or 0,
             "overridden": {k: v for k, v in overrides.items() if v is not None}}
 
 
@@ -1765,7 +1766,8 @@ async def get_attachment_file(attachment_id: int):
 @app.get("/api/model/ctx")
 async def model_ctx(model: str):
     caps = await engine_registry.get_engine().capabilities(model)
-    return {"context_length": caps.get("max_context") or 0}
+    return {"context_length": caps.get("max_context") or 0,
+            "server_context": caps.get("server_context") or 0}
 
 
 @app.get("/api/disk")
@@ -2192,6 +2194,7 @@ async def update_settings(body: SettingsUpdate):
         store.set_setting("compat_api_key", body.compat_api_key.strip())
     if body.compat_max_tokens is not None:
         store.set_setting("compat_max_tokens", str(max(0, int(body.compat_max_tokens))))
+        engine_registry.reset_cache()  # the cached engine holds the old cap
     if body.cap_overrides is not None:        # per-model capability overrides: {"<model>": {"tools": true|false,
         # "thinking": ...}} — the escape hatch when the probe false-negatives
         # on a model (chatty models answer the probe in text, get marked

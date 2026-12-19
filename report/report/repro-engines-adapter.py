@@ -283,6 +283,74 @@ check("refresh=1 re-probes (cache busted)", caps3["tools"] is False)
 caps = asyncio.run(eng.capabilities("inkling-2-mini"))
 check("capability probe sees thinking+tools", caps["tools"] is True and caps["thinking"] is True, str(caps))
 
+# ---------- context split: trained window vs launch-time server context ----------
+# llama.cpp /props only carries the launch -c (n_ctx); the trained window comes
+# from the GGUF header. A server that reports n_ctx=8192 for a model trained at
+# 131072 must NOT make the UI say "model max 8k".
+import struct as _struct
+import launch_profiles as _lp
+
+_gguf_dir = tempfile.mkdtemp(prefix="su1ra-ctx-gguf-")
+_gguf_path = os.path.join(_gguf_dir, "fake-train.gguf")
+with open(_gguf_path, "wb") as _f:
+    _f.write(b"GGUF" + _struct.pack("<I", 3) + _struct.pack("<QQ", 0, 2))
+    _k = b"general.architecture"
+    _f.write(_struct.pack("<Q", len(_k)) + _k + _struct.pack("<I", 8) + _struct.pack("<Q", 5) + b"gemma")
+    _k = b"gemma.context_length"
+    _f.write(_struct.pack("<Q", len(_k)) + _k + _struct.pack("<I", 4) + _struct.pack("<I", 131072))
+check("gguf_context_length reads <arch>.context_length", _lp.gguf_context_length(_gguf_path) == 131072, str(_lp.gguf_context_length(_gguf_path)))
+check("gguf_context_length: not a gguf -> 0", _lp.gguf_context_length(__file__) == 0)
+
+
+class PropsHandler(Handler):
+    def do_GET(self):
+        if self.path.endswith("/props"):
+            body = json.dumps({"default_generation_settings": {"n_ctx": 8192}, "model_path": _gguf_path}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif self.path.endswith("/models"):
+            body = json.dumps({"data": [{"id": "trained-model"}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        else:
+            self.send_response(404); self.end_headers()
+
+    def log_message(self, *a): pass
+
+props_srv = ThreadingHTTPServer(("127.0.0.1", 0), PropsHandler)
+props_port = props_srv.server_address[1]
+threading.Thread(target=props_srv.serve_forever, daemon=True).start()
+props_eng = OpenAICompat(f"http://127.0.0.1:{props_port}/v1")
+pcaps = asyncio.run(props_eng.capabilities("trained-model"))
+check("props n_ctx -> server_context (launch -c)", pcaps.get("server_context") == 8192, str(pcaps))
+check("trained window -> max_context (from GGUF, not n_ctx)", pcaps.get("max_context") == 131072, str(pcaps))
+
+# ---------- max_tokens cap: default 0 (no cap), live setting reaches a cached engine ----------
+import engines.registry as _reg
+store.set_setting("compat_max_tokens", "0")
+store.set_setting("provider", "openai_compat")
+store.set_setting("compat_base_url", MOCK)
+store.set_setting("compat_api_key", "test-key-123")
+_reg.reset_cache()
+_e0 = _reg.get_engine()
+check("default compat_max_tokens = 0 (no cap)", _e0.max_tokens_default == 0, str(_e0.max_tokens_default))
+asyncio.run(collect(_e0.stream_chat("inkling-2-mini", [{"role": "user", "content": "hi"}])))
+check("cap 0 -> no max_tokens on the wire", "max_tokens" not in (State.last_body or {}), str(State.last_body)[:160])
+store.set_setting("compat_max_tokens", "512")
+_e1 = _reg.get_engine()
+check("cap change reaches the cached engine (512)", _e1.max_tokens_default == 512, str(_e1.max_tokens_default))
+asyncio.run(collect(_e1.stream_chat("inkling-2-mini", [{"role": "user", "content": "hi"}])))
+check("cap 512 -> max_tokens 512 on the wire", (State.last_body or {}).get("max_tokens") == 512, str(State.last_body)[:160])
+store.set_setting("compat_max_tokens", "0")
+store.set_setting("provider", "ollama")
+_reg.reset_cache()
+
 # ---------- settings round-trip + route dispatch ----------
 
 from fastapi.testclient import TestClient
@@ -307,7 +375,7 @@ check("GET /api/status via compat", r.json().get("ok") is True)
 r = client.get("/api/model/caps?model=inkling-2-mini")
 check("GET /api/model/caps via compat", r.json()["tools"] is True and r.json()["vision"] is False, str(r.json()))
 r = client.get("/api/model/ctx?model=inkling-2-mini")
-check("GET /api/model/ctx via compat (no /props -> 0)", r.json() == {"context_length": 0})
+check("GET /api/model/ctx via compat (no /props -> 0)", r.json() == {"context_length": 0, "server_context": 0}, r.text[:120])
 
 r = client.post("/api/conversations", json={"title": "", "model": "inkling-2-mini"})
 cid = r.json()["id"]

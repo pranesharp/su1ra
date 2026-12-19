@@ -418,7 +418,7 @@ class OpenAICompat(Engine):
                 if k in caps and v is not None:
                     caps[k] = v
             return caps
-        caps = {"tools": False, "thinking": False, "vision": False, "max_context": 0}
+        caps = {"tools": False, "thinking": False, "vision": False, "max_context": 0, "server_context": 0}
         dummy_tool = [{
             "type": "function",
             "function": {
@@ -477,6 +477,11 @@ class OpenAICompat(Engine):
                     break
             except Exception:
                 return caps
+        # Context: two different numbers. `server_context` = the launch-time
+        # working window (llama.cpp /props default_generation_settings.n_ctx,
+        # i.e. the -c flag). `max_context` = the model's TRAINED window from
+        # the GGUF header (<arch>.context_length) — /props does NOT carry it.
+        # The UI labels them separately; "model max" must be the trained one.
         try:  # llama.cpp-only: /props exposes the launch-time context size
             async with httpx.AsyncClient(timeout=4.0) as client:
                 resp = await client.get(f"{self.base_url.rsplit('/v1', 1)[0]}/props")
@@ -488,7 +493,26 @@ class OpenAICompat(Engine):
                         or props.get("model", {}).get("n_ctx_train")
                     )
                     if isinstance(ctx, int) and ctx > 0:
-                        caps["max_context"] = ctx
+                        caps["server_context"] = ctx
+                    model_path = props.get("model_path") or ""
+                    if model_path:
+                        trained = launch_profiles.gguf_context_length(model_path)
+                        if trained > 0:
+                            caps["max_context"] = trained
+                    if not caps.get("max_context"):
+                        # non-llama.cpp servers: some expose the trained window
+                        # on the model object itself
+                        try:
+                            mresp = await client.get(f"{self.base_url}/models", headers=self._auth_headers())
+                            if mresp.status_code == 200:
+                                for m in (mresp.json().get("data") or []):
+                                    if m.get("id") == model_id:
+                                        trained = m.get("context_length") or (m.get("meta") or {}).get("n_ctx_train") or 0
+                                        if isinstance(trained, int) and trained > 0:
+                                            caps["max_context"] = trained
+                                        break
+                        except Exception:
+                            pass
         except Exception:
             pass
         for k, v in overrides.items():  # user override > probe (None = probe wins)

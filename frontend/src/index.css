@@ -2456,6 +2456,11 @@ button {
   margin: 6px 0 0;
   opacity: 0.9;
 }
+.ctx-server {
+  color: var(--faint);
+  font-size: 10.5px;
+  margin: 4px 0 0;
+}
 
 .hub-disk {
   color: var(--muted);

@@ -53,16 +53,22 @@ function parseCtxText(text) {
 
 function CtxField({ label, ctxText, setCtxText, model, hint }) {
   const [nativeCtx, setNativeCtx] = useState(0)
+  const [serverCtx, setServerCtx] = useState(0)
 
   useEffect(() => {
     let alive = true
     if (model) {
       fetch(`/api/model/ctx?model=${encodeURIComponent(model)}`)
         .then((r) => r.json())
-        .then((d) => { if (alive) setNativeCtx(d.context_length || 0) })
+        .then((d) => {
+          if (!alive) return
+          setNativeCtx(d.context_length || 0)   // trained window (GGUF header)
+          setServerCtx(d.server_context || 0)   // launch-time -c (llama.cpp)
+        })
         .catch(() => {})
     } else if (alive) {
       setNativeCtx(0)
+      setServerCtx(0)
     }
     return () => { alive = false }
   }, [model])
@@ -105,8 +111,11 @@ function CtxField({ label, ctxText, setCtxText, model, hint }) {
       </div>
       <div className="slider-scale">
         <span>default</span>
-        <span>{nativeCtx > 0 ? `model max ${fmtTokens(nativeCtx)}` : `${fmtTokens(steps[steps.length - 1])}`}</span>
+        <span>{nativeCtx > 0 ? `trained ${fmtTokens(nativeCtx)}` : `${fmtTokens(steps[steps.length - 1])}`}</span>
       </div>
+      {serverCtx > 0 && (
+        <p className="ctx-server">// server context: {fmtTokens(serverCtx)} (llama.cpp -c — the launch window, not the model's trained max)</p>
+      )}
       {ctxWarn && (
         <p className="ctx-warn">// above {model}'s trained window ({fmtTokens(nativeCtx)}) — quality will degrade</p>
       )}

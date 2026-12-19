@@ -22,6 +22,7 @@ import glob
 import json
 import os
 import socket
+import struct
 import subprocess
 import time
 from pathlib import Path
@@ -141,6 +142,62 @@ def detect_aux(model_path):
                     len(t & model_tokens), -len(os.path.basename(p)))
         out[kind] = max(cands, key=score)
     return out
+
+
+def gguf_context_length(path):
+    """Read the model's TRAINED context window from the GGUF header metadata
+    (`<arch>.context_length`). llama-server's /props only exposes the
+    launch-time `-c` value (n_ctx) — that is the server's working context,
+    not the model's trained window, so the UI must not call it "model max".
+    Returns 0 when the file is missing / not a GGUF / has no such key."""
+    try:
+        with open(path, "rb") as f:
+            if f.read(4) != b"GGUF":
+                return 0
+            version = struct.unpack("<I", f.read(4))[0]
+            if version not in (1, 2, 3):
+                return 0
+            _n_tensors, n_kv = struct.unpack("<QQ", f.read(16))
+            if n_kv > 100000:
+                return 0
+
+            def rstr():
+                n = struct.unpack("<Q", f.read(8))[0]
+                if n > 1 << 20:
+                    raise ValueError("bad string length")
+                return f.read(n).decode("utf-8", "replace")
+
+            sizes = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
+            fmts = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i", 6: "f", 7: "?", 10: "Q", 11: "q", 12: "d"}
+
+            def skip_value(t):
+                if t == 8:
+                    rstr()
+                elif t == 9:
+                    et = struct.unpack("<I", f.read(4))[0]
+                    n = struct.unpack("<Q", f.read(8))[0]
+                    if et == 8:
+                        for _ in range(n):
+                            rstr()
+                    elif et in sizes:
+                        f.seek(sizes[et] * n, 1)
+                    else:
+                        raise ValueError("bad array type")
+                elif t in sizes:
+                    f.seek(sizes[t], 1)
+                else:
+                    raise ValueError("bad value type")
+
+            for _ in range(n_kv):
+                key = rstr()
+                t = struct.unpack("<I", f.read(4))[0]
+                if key.endswith(".context_length") and t in fmts:
+                    val = struct.unpack("<" + fmts[t], f.read(sizes[t]))[0]
+                    return int(val) if isinstance(val, int) and val > 0 else 0
+                skip_value(t)
+    except Exception:
+        return 0
+    return 0
 
 
 def find_lms():

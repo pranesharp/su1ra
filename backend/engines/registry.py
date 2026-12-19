@@ -23,6 +23,12 @@ from .openai_compat import OpenAICompat
 _cache = {}
 
 
+def reset_cache():
+    """Drop cached engine instances (settings that live on the instance —
+    e.g. compat_max_tokens — must take effect on the next request)."""
+    _cache.clear()
+
+
 def _settings_engine():
     provider = (get_setting("provider") or "ollama").strip().lower()
     if provider == "openai_compat":
@@ -38,12 +44,18 @@ def get_engine(provider=None, base_url=None, api_key=None):
     if provider is None and base_url is None and api_key is None:
         provider, base, key, max_tokens = _settings_engine()
         cache_key = (provider, base, key)
-        if cache_key not in _cache:
+        eng = _cache.get(cache_key)
+        if eng is None:
             if provider == "openai_compat":
-                _cache[cache_key] = OpenAICompat(base, api_key=key, max_tokens_default=max_tokens)
+                eng = OpenAICompat(base, api_key=key, max_tokens_default=max_tokens)
             else:
-                _cache[cache_key] = OllamaNative()
-        return _cache[cache_key]
+                eng = OllamaNative()
+            _cache[cache_key] = eng
+        elif provider == "openai_compat" and eng.max_tokens_default != max_tokens:
+            # the cap is a live setting — a cached engine must not keep a
+            # stale value (the 512 cap survived a settings change this way)
+            eng.max_tokens_default = max_tokens
+        return eng
     provider = (provider or "ollama").strip().lower()
     if provider == "openai_compat":
         return OpenAICompat(base_url or "http://127.0.0.1:8080/v1", api_key=api_key or "")
