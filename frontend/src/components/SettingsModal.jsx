@@ -835,10 +835,13 @@ export default function SettingsModal({ status, conversation, accent, sandboxToo
             {launchOpts?.llamacpp?.binary && (() => {
               const sel = launchGguf || launchOpts.llamacpp.ggufs[0] || ''
               const aux = sel ? (launchOpts.llamacpp.aux || {})[sel] || {} : {}
+              const eng = sel ? (launchOpts.llamacpp.engram || {})[sel] || {} : {}
               const mm = aux.mmproj ? aux.mmproj.split('/').pop() : ''
               const mt = aux.mtp ? aux.mtp.split('/').pop() : ''
               const mmOn = llamacppAux?.mmproj !== false
               const mtOn = llamacppAux?.mtp !== false
+              const engOn = llamacppAux?.engram !== false
+              const engDetected = eng.detected === true
               return (
                 <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 4 }}>
                   <label className="sandbox-row" title="multimodal projector — enables vision on this model">
@@ -849,6 +852,13 @@ export default function SettingsModal({ status, conversation, accent, sandboxToo
                     <input type="checkbox" checked={mtOn} disabled={!mt} onChange={(e) => commitNow({ launchLlamacppMtp: e.target.checked })} />
                     <span>mtp {mt ? `— ${mt}` : '(none detected)'}</span>
                   </label>
+                  <label className="sandbox-row" title="Qwen4 per-layer n-gram embedding table — stream its rows from disk (mmap + lazy-mode) instead of keeping it resident in RAM/VRAM">
+                    <input type="checkbox" checked={engOn} disabled={!engDetected} onChange={(e) => commitNow({ launchLlamacppEngram: e.target.checked })} />
+                    <span>engram {engDetected ? `— ${eng.arch || 'qwen4'}${eng.table_gib ? ` · ~${eng.table_gib} GiB` : ''} (stream from disk)` : '(none detected)'}</span>
+                  </label>
+                  {engDetected && (
+                    <span className="prompt-note" style={{ margin: 0 }}>// --load-mode mmap --lazy-mode on — reads only the rows each token needs; NVMe strongly recommended</span>
+                  )}
                 </div>
               )
             })()}

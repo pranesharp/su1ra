@@ -136,6 +136,66 @@ check("options: aux map has the model", str(model) in (ll.get("aux") or {}), str
 check("options: toggles exposed", "mmproj_enabled" in ll and "mtp_enabled" in ll, str(ll.keys()))
 check("options: ggufs exclude aux", str(mmproj) not in ll.get("ggufs", []) and str(mtp) not in ll.get("ggufs", []))
 
+# ---- Qwen4 Engram (per-layer n-gram embedding) detection + lazy flags ----
+import struct as _struct
+
+q4dir = Path(TMP) / "qwen4"
+q4dir.mkdir()
+q4 = q4dir / "Qwen4-35B-A3B-Q4_K_M.gguf"
+with open(q4, "wb") as f:
+    f.write(b"GGUF" + _struct.pack("<I", 3) + _struct.pack("<QQ", 0, 5))
+    for k, v in ((b"general.architecture", b"qwen4"), (b"qwen4.context_length", 1048576),
+                 (b"qwen4.embedding_length", 4096), (b"qwen4.vocab_size", 151936),
+                 (b"qwen4.block_count", 48)):
+        f.write(_struct.pack("<Q", len(k)) + k)
+        if isinstance(v, bytes):
+            f.write(_struct.pack("<I", 8) + _struct.pack("<Q", len(v)) + v)
+        else:
+            f.write(_struct.pack("<I", 4) + _struct.pack("<I", v))
+lp._GGUF_DIRS = [str(root), str(q4dir)]
+
+eng = lp.engram_info(str(q4))
+check("engram: qwen4 arch detected", eng.get("detected") is True, str(eng))
+check("engram: arch reported", eng.get("arch") == "qwen4", str(eng))
+check("engram: size hint > 0", eng.get("table_gib", 0) > 0, str(eng))
+check("engram: gemma model not detected", lp.engram_info(str(model)).get("detected") is False, str(lp.engram_info(str(model))))
+check("engram: non-gguf -> not detected", lp.engram_info(__file__).get("detected") is False)
+
+# launch with engram on -> mmap + lazy-mode flags
+store.set_setting("launch_llamacpp_mmproj", "0")
+store.set_setting("launch_llamacpp_mtp", "0")
+store.set_setting("launch_llamacpp_engram", "1")
+lp._spawned.clear()
+captured.clear()
+res = lp.launch("llamacpp", gguf=str(q4), ctx=8192)
+cmd = captured[-1] if captured else []
+check("engram on: --load-mode mmap", "--load-mode" in cmd and "mmap" in cmd, str(cmd))
+check("engram on: --lazy-mode on", "--lazy-mode" in cmd and "on" in cmd, str(cmd))
+check("engram on: res.aux reports engram", res.get("aux", {}).get("engram") == "lazy", str(res.get("aux")))
+
+# launch with engram off -> no lazy flags
+store.set_setting("launch_llamacpp_engram", "0")
+lp._spawned.clear()
+captured.clear()
+res = lp.launch("llamacpp", gguf=str(q4), ctx=8192)
+cmd = captured[-1] if captured else []
+check("engram off: no --lazy-mode", "--lazy-mode" not in cmd, str(cmd))
+check("engram off: no --load-mode", "--load-mode" not in cmd, str(cmd))
+
+# a non-qwen4 model never gets the lazy flags even with the toggle on
+store.set_setting("launch_llamacpp_engram", "1")
+lp._spawned.clear()
+captured.clear()
+res = lp.launch("llamacpp", gguf=str(model), ctx=8192)
+cmd = captured[-1] if captured else []
+check("engram toggle on but gemma model: no --lazy-mode", "--lazy-mode" not in cmd, str(cmd))
+
+# options() exposes engram map + toggle
+opts = lp.options()
+ll = opts.get("llamacpp", {})
+check("options: engram map has the qwen4 model", str(q4) in (ll.get("engram") or {}), str(list((ll.get("engram") or {}).keys())))
+check("options: engram_enabled exposed", "engram_enabled" in ll, str(ll.keys()))
+
 import shutil
 shutil.rmtree(TMP, ignore_errors=True)
 print(f"\n{'ALL PASS' if not fails else f'{len(fails)} FAIL: {fails}'}")

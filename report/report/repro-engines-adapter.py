@@ -368,6 +368,16 @@ r = client.get("/api/settings")
 check("api key NEVER echoed", "test-key-123" not in r.text and r.json().get("compat_api_key_set") is True)
 check("GET settings carries provider keys", r.json().get("provider") == "openai_compat" and r.json().get("compat_base_url") == MOCK and r.json().get("compat_max_tokens") == 512)
 
+# ---- launch_llamacpp_engram toggle round-trip (default on) ----
+r = client.get("/api/settings")
+check("engram toggle default on", r.json().get("launch_llamacpp_engram") is True)
+r = client.patch("/api/settings", json={"launch_llamacpp_engram": False})
+check("PATCH launch_llamacpp_engram accepted", r.status_code == 200)
+r = client.get("/api/settings")
+check("engram toggle persisted off", r.json().get("launch_llamacpp_engram") is False)
+r = client.patch("/api/settings", json={"launch_llamacpp_engram": True})
+check("engram toggle back on", r.status_code == 200 and client.get("/api/settings").json().get("launch_llamacpp_engram") is True)
+
 r = client.get("/api/models")
 check("GET /api/models via compat", [m["name"] for m in r.json()["models"]] == ["inkling-2-mini", "qwen3.8-9b"])
 r = client.get("/api/status")

@@ -230,6 +230,102 @@ def _aux_enabled(setting_key):
     return store.get_setting(setting_key) != "0"
 
 
+def _gguf_kv(path):
+    """Read the GGUF header metadata into a dict (key -> value). Arrays are
+    skipped (only the scalar/string keys matter here: architecture, context
+    length, embedding length). Returns {} on any parse failure."""
+    out = {}
+    try:
+        with open(path, "rb") as f:
+            if f.read(4) != b"GGUF":
+                return out
+            version = struct.unpack("<I", f.read(4))[0]
+            if version not in (1, 2, 3):
+                return out
+            _n_tensors, n_kv = struct.unpack("<QQ", f.read(16))
+            if n_kv > 100000:
+                return out
+
+            def rstr():
+                n = struct.unpack("<Q", f.read(8))[0]
+                if n > 1 << 20:
+                    raise ValueError("bad string length")
+                return f.read(n).decode("utf-8", "replace")
+
+            sizes = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
+            fmts = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i", 6: "f", 7: "?", 10: "Q", 11: "q", 12: "d"}
+
+            def skip_value(t):
+                if t == 8:
+                    rstr()
+                elif t == 9:
+                    et = struct.unpack("<I", f.read(4))[0]
+                    n = struct.unpack("<Q", f.read(8))[0]
+                    if et == 8:
+                        for _ in range(n):
+                            rstr()
+                    elif et in sizes:
+                        f.seek(sizes[et] * n, 1)
+                    else:
+                        raise ValueError("bad array type")
+                elif t in sizes:
+                    f.seek(sizes[t], 1)
+                else:
+                    raise ValueError("bad value type")
+
+            for _ in range(n_kv):
+                key = rstr()
+                t = struct.unpack("<I", f.read(4))[0]
+                if t == 8:
+                    out[key] = rstr()
+                elif t in fmts:
+                    out[key] = struct.unpack("<" + fmts[t], f.read(sizes[t]))[0]
+                else:
+                    skip_value(t)
+    except Exception:
+        return {}
+    return out
+
+
+def engram_info(model_path):
+    """Qwen4-style per-layer n-gram embedding ("Engram" / PLE) detection.
+
+    The table is a huge lookup tensor (`per_layer_token_embd`) that llama.cpp
+    can read lazily from disk (--lazy-mode on, requires mmap) instead of
+    keeping it resident in RAM/VRAM. We detect it from the GGUF metadata:
+    `general.architecture` starting with "qwen4" or a `per_layer_token_embd`
+    tensor name. Returns {"detected": bool, "arch": str, "table_gib": float}
+    (table_gib = 0 when the size is not in the header)."""
+    kv = _gguf_kv(model_path)
+    arch = str(kv.get("general.architecture") or "").lower()
+    detected = arch.startswith("qwen4") or any(
+        "per_layer_token_embd" in str(k).lower() for k in kv)
+    gib = 0.0
+    try:
+        # a dedicated per-layer embedding size key wins when present
+        for k, v in kv.items():
+            kl = str(k).lower()
+            if "per_layer" in kl and ("embedding_length" in kl or "n_embd" in kl):
+                gib = round(float(v) * 1e9 / (1024 ** 3), 1)
+                break
+        if not gib:
+            n_embd = int(kv.get(f"{arch}.embedding_length") or 0)
+            n_vocab = int(kv.get(f"{arch}.vocab_size") or 0)
+            n_layer = int(kv.get(f"{arch}.block_count") or 0)
+            if n_embd and n_vocab and n_layer:
+                # PLE is one table per layer (16 rows/token lookups); the exact
+                # width is model-specific, so this is a rough size hint only
+                gib = round(n_embd * n_vocab * n_layer * 2 / (1024 ** 3), 1)
+    except (TypeError, ValueError):
+        gib = 0.0
+    return {"detected": bool(detected), "arch": arch, "table_gib": gib}
+
+
+def _engram_enabled():
+    """Engram lazy-load toggle: default ON (absent setting = enabled)."""
+    return store.get_setting("launch_llamacpp_engram") != "0"
+
+
 def options():
     """What the GUI can offer right now — capability data, never provider names."""
     lm = find_lms() is not None
@@ -237,13 +333,16 @@ def options():
     # per-model detected aux files (mmproj / mtp) so the UI can show what
     # will be attached, and the toggles can reflect the persisted state
     aux = {g: detect_aux(g) for g in ggufs}
+    engram = {g: engram_info(g) for g in ggufs}
     return {
         "llamacpp": {
             "binary": find_llama_server(),
             "ggufs": ggufs,
             "aux": aux,
+            "engram": engram,
             "mmproj_enabled": _aux_enabled("launch_llamacpp_mmproj"),
             "mtp_enabled": _aux_enabled("launch_llamacpp_mtp"),
+            "engram_enabled": _engram_enabled(),
         },
         "lmstudio": lm,
         "custom": custom_profiles(),
@@ -405,6 +504,13 @@ def launch(profile, gguf=None, ctx=8192, port=None, name=None, command=None, cwd
             if aux.get("mtp") and _aux_enabled("launch_llamacpp_mtp"):
                 cmd += ["--spec-type", "draft-mtp", "--spec-draft-model", aux["mtp"]]
                 aux_used["mtp"] = aux["mtp"]
+            # Qwen4-style Engram (per-layer n-gram embedding) table: keep it
+            # out of RAM/VRAM and read rows from disk on demand. --lazy-mode
+            # requires mmap (llama-server's default load mode), so pass both
+            # explicitly. Only for models that actually carry the table.
+            if engram_info(gguf).get("detected") and _engram_enabled():
+                cmd += ["--load-mode", "mmap", "--lazy-mode", "on"]
+                aux_used["engram"] = "lazy"
             store.set_setting("launch_llamacpp_gguf", gguf)  # one-click reuses what worked
             proc = _spawn("llamacpp", cmd)
             url = f"http://127.0.0.1:{port}/v1"

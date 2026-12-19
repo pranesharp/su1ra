@@ -1077,6 +1077,7 @@ class SettingsUpdate(BaseModel):
     launch_profiles: list | None = None
     launch_llamacpp_mmproj: bool | None = None
     launch_llamacpp_mtp: bool | None = None
+    launch_llamacpp_engram: bool | None = None
     cap_overrides: dict | None = None
     workspace_root: str | None = None
     active_project: str | None = None
@@ -2077,6 +2078,7 @@ async def get_settings():
         "launch_profiles": launch_profiles.custom_profiles(),
         "launch_llamacpp_mmproj": store.get_setting("launch_llamacpp_mmproj") != "0",
         "launch_llamacpp_mtp": store.get_setting("launch_llamacpp_mtp") != "0",
+        "launch_llamacpp_engram": store.get_setting("launch_llamacpp_engram") != "0",
         "workspace_root": str(workspace.root()),
         "active_project": workspace.active_project(),
         "websearch_api": store.get_setting("websearch_api") or "searxng",
@@ -2118,6 +2120,7 @@ async def update_settings(body: SettingsUpdate):
         and body.launch_profiles is None
         and body.launch_llamacpp_mmproj is None
         and body.launch_llamacpp_mtp is None
+        and body.launch_llamacpp_engram is None
         and body.cap_overrides is None
         and body.workspace_root is None
         and body.active_project is None
@@ -2232,6 +2235,8 @@ async def update_settings(body: SettingsUpdate):
         store.set_setting("launch_llamacpp_mmproj", "1" if body.launch_llamacpp_mmproj else "0")
     if body.launch_llamacpp_mtp is not None:
         store.set_setting("launch_llamacpp_mtp", "1" if body.launch_llamacpp_mtp else "0")
+    if body.launch_llamacpp_engram is not None:
+        store.set_setting("launch_llamacpp_engram", "1" if body.launch_llamacpp_engram else "0")
     if body.websearch_api is not None:
         api = body.websearch_api.strip().lower()
         if api not in ("searxng", "brave", "duckduckgo"):
