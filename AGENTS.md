@@ -54,9 +54,22 @@ report/report/session-log.md; multi-engine sections added 2026-12-19.)
   (`{userappdata}\su1ra\build-stamp`, written by the installer `[Code]`
   `ssPostInstall`; dev = newest source mtime) → `newer_build` for same-version
   rebuilds. App.jsx shows a dismissible banner keyed on `latest@updated_at`.
+  **Installer stamp fix (2026-12-20, commit `3408820`):** the `[Code]` writer
+  used a `GetSystemTime@kernel32.dll` import with a 7-var signature that Inno's
+  Pascal Script marshalled wrong → access violation at `ssPostInstall` (setup
+  crash dialog). Now `GetDateTimeString('yyyy-mm-dd hh:nn:ss','-',':')` (local
+  time) minus a hand-declared `TTimeZoneInfo`/`GetTimeZoneInformation` UTC
+  offset, written via `SaveStringToFile`; verified silent install + stamp ==
+  UTC now. Rebuilt installer SHA256 `089b1e5e…`.
 - `backend/engine_installer.py` — one-click llama.cpp installer (2026-12-10):
   detect_gpu() picks cuda/vulkan/cpu, downloads the newest ggml-org/llama.cpp
   asset into DATA_DIR/bin, unpacks, runs `llama-server --version` as the gate.
+  **Install-plan fix (2026-12-20, commit `dadaf05`):** `GET
+  /api/provider/launch/options` only attached `install` when `opts.get("llamacpp")`
+  was falsy — but `options()` always returns a `llamacpp` dict (`binary: None`
+  on a fresh machine), so the plan was never sent and `LlamaCppInstall`'s
+  `disabled={busy || !plan}` stayed disabled forever. Now attaches `install`
+  whenever the binary is missing, with a try/except CPU fallback.
 - `backend/store.py` — SQLite; `PROMPT_FILENAME = "sysp.txt"` seeds
   `default_system_prompt` (with `default_system_prompt_bundled` guard so replacing
   sysp.txt re-seeds without wiping chats); `DATA_DIR` frozen-mode aware
@@ -65,7 +78,9 @@ report/report/session-log.md; multi-engine sections added 2026-12-19.)
   by role), background model eviction (`unloadInBackground`)
 - `frontend/src/components/` — ChatView (markdown+math, user msg copy/edit/redo),
   EditorPane (CodeMirror 6 buffer + xterm output; was IdePane), ArtifactPane (sandboxed iframe; shows file path in workspace
-  mode), ModelHub (catalog), OllamaSetup (first-run callout + troubleshooting
+  mode), ModelHub (catalog), EngineIntro (first-run engine picker — 4 cards:
+  Ollama / llama.cpp / LM Studio / custom server; also rendered compact in
+  SettingsModal's provider panel), OllamaSetup (first-run callout + troubleshooting
   bridge), SettingsModal (autosave), TitleBar (floating window controls — auto-hides
   without js_api), theme.js
 - `frontend/src/clip.js` — clipboard helper (navigator.clipboard → textarea fallback)
@@ -540,8 +555,8 @@ wipes everything) · /clear (current chat messages only, chat + settings kept) �
   svg, sysp.txt. The exe is tracked in git BY USER CHOICE (rebuilds add ~19 MB each
   to history — revisit if the repo balloons).
 - Distribution: github.com/pranesharp/su1ra (public). v0.3.3 release exists; the
-  Windows installer was rebuilt 2026-12-19 (commit `953a51f`, SHA256
-  `8cda5123…`, still v0.3.3) but NOT yet uploaded to the release. Pending:
+  Windows installer was rebuilt 2026-12-20 (commit `3408820`, SHA256
+  `089b1e5e...`, still v0.3.3) but NOT yet uploaded to the release. Pending:
   upload + SHA256 checksums + terminal-styled landing page wired to
   `releases/latest/download/Su1ra-setup-x64.exe`.
 
@@ -571,7 +586,9 @@ wipes everything) · /clear (current chat messages only, chat + settings kept) �
 - **v0.3.3** — multi-engine release. Engine layer (`backend/engines/`), launch
   profiles, `/term`, casual tool tiers, one-click llama.cpp installer, in-app
   update check (+ same-version build stamp), llama.cpp aux GGUF auto-detect
-  (mmproj/mtp), Qwen4 Engram lazy-load toggle, trained-vs-server context labels.
+  (mmproj/mtp), Qwen4 Engram lazy-load toggle, trained-vs-server context labels,
+  first-run **engine picker** (`EngineIntro.jsx`: Ollama / llama.cpp / LM Studio /
+  custom server — ChatView empty state + SettingsModal provider panel).
   Details: the Layout + /build sections above; `report/report/fplan.md` has the
   per-feature boxes; `report/report/session-log.md` has the full account.
 - **Harnesses** (in `report/report/`, run with
@@ -581,14 +598,18 @@ wipes everything) · /clear (current chat messages only, chat + settings kept) �
   repro-context-note.py, repro-update-check.py, repro-think-levels.py,
   repro-chat-naming.py, repro-resource-cart.py, repro-split-thinking.mjs,
   repro-tool-loop.py, repro-mode-prompts.py, repro-engine-switches.py,
-  repro-editor*.py. Pre-existing failures: repro-build-cache.py (6, workspace
-  listing on Windows harness setup), repro-engines-launch.py (1, stale reclaim,
-  Windows `_cmdline` stub).
+  repro-editor*.py. Pre-existing failure: repro-engines-launch.py (1, stale
+  reclaim, Windows `_cmdline` stub). Pruned 2026-12-20: repro-build-cache.py
+  (Windows harness setup failures), repro-websearch-datetime.py (stale), and
+  the duplicate report/AGENTS.md.
 - **Open / unverified:** live Settings UI render of engram/mmproj/mtp/context
   labels not click-verified; launching a real llama-server with aux/engram flags
   not tested end-to-end (Qwen4 GGUF download pending); new installer not uploaded
   to the GitHub v0.3.3 release; per-engine feature toggles + first-class Unsloth
-  / LM Studio profiles are a fplan item (not started).
+  / LM Studio profiles are a fplan item (not started). EngineIntro was
+  click-verified in the browser (all 4 cards, install/start/connect paths) but
+  its visual layout was not screenshot-verified (browser screenshot tool timed
+  out).
 - Machine state: Windows box, venv `.venv`, UI rebuilt, llama-server at
   `C:/llama-cpp/llama-server.exe` (build 13411). Models change often — never
   trust a stale model list.
