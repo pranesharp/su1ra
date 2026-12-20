@@ -2598,11 +2598,17 @@ async def chat(body: ChatRequest):
     # Tools are strictly code-mode: casual never offers them, no matter what
     # the client asked for. (The old ```python auto-arm is gone on purpose.)
     tools = None
-    if body.tools and (await engine.capabilities(model)).get("tools"):
+    if body.tools:
         # tiers: casual arms read+compute (sandboxed, no workspace access);
         # build arms everything. The mode flag is product intent, the
         # sandbox is the safety boundary — not the other way round.
-        tools = TOOLS if body.code_mode else EVERYWHERE_TOOLS
+        # Build mode ALWAYS offers the tools: the capability probe is a
+        # heuristic (a chatty model that answers the probe in text gets
+        # marked toolless and then correctly denies having a sandbox — the
+        # exact "I cannot execute commands" refusal in build mode). If the
+        # model truly cannot call tools it simply answers in text.
+        if body.code_mode or (await engine.capabilities(model)).get("tools"):
+            tools = TOOLS if body.code_mode else EVERYWHERE_TOOLS
     think = body.think if body.think is not None else conversation.get("think")
     if os.environ.get("SU1RA_DEBUG") == "1":
         # The think-leak diagnostic: what did the request resolve to, and can

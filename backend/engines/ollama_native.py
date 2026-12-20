@@ -33,7 +33,19 @@ class OllamaNative(Engine):
         vision = await ollama.model_supports_vision(model_id)
         thinking = await ollama.model_supports_think(model_id)
         ctx = await ollama.model_context_length(model_id)
-        return {"tools": tools, "thinking": thinking, "vision": vision, "max_context": ctx}
+        caps = {"tools": tools, "thinking": thinking, "vision": vision, "max_context": ctx}
+        # /caps tools on|off overrides apply on the native path too (they
+        # used to be read only by the openai_compat adapter)
+        try:
+            import json
+            import store
+            overrides = (json.loads(store.get_setting("cap_overrides") or "{}") or {}).get(model_id) or {}
+            for k, v in overrides.items():
+                if k in caps and v is not None:
+                    caps[k] = v
+        except Exception:
+            pass
+        return caps
 
     async def health(self):
         status = await ollama.server_status()
