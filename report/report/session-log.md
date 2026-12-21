@@ -2691,15 +2691,21 @@ Commits on top of the 2026-12-19 session:
   appends to the llama-server command, Ollama turns `KEY=VALUE` into env,
   LM Studio appends to `lms server start`. `_shsplit` is `shlex.split`
   (quote-aware — `-ot "regex"` survives as one arg).
-- **`e840b25` → `3398d93` — MoE offload chip corrected.** First chip was a
-  3-tier `-ot "…=CPU"` + `-ot "…=NONE"` split; the user's llama-server (build
-  13411) rejected it: `-ot` twice is DEPRECATED (only last value used) and
-  `NONE` is not a buffer type — only `CPU` and `Vulkan0` exist. Replaced with
-  `-ngl 99 --n-cpu-moe 20 -fa on`; `--cpu-moe` relabelled ("GPU stays idle for
-  MoE models"). **Lesson: `--cpu-moe` keeps ALL experts on CPU — the GPU sits
-  idle for MoE models; `--n-cpu-moe N` is the partial split. There is no
-  SSD/NONE tier in this llama.cpp build; only Engram streams from disk
-  (`--lazy-mode on`).**
+- **`e840b25` → `3398d93` → chip cleanup — MoE offload chip corrected.** First
+  chip was a 3-tier `-ot "...=CPU"` + `-ot "...=NONE"` split; the user's
+  llama-server (build 13411) rejected it: `-ot` twice is DEPRECATED (only last
+  value used) and `NONE` is not a buffer type — only `CPU` and `Vulkan0`
+  exist. Replaced with `-ngl 99 --n-cpu-moe 20 -fa on`; `--cpu-moe` relabelled.
+  **Then cleaned up (2026-12-21): the user's 5 t/s was a CUDA/system problem,
+  not the app — the flags box was working. The chip list is now just the four
+  basics: `-ngl 99`, `--cpu-moe`, `-fa on`, `--cache-type-k q8_0 --cache-type-v
+  q8_0`; the big `-ngl 99 --n-cpu-moe 20 -fa on` chip and the `-ngl 20` /
+  `--n-cpu-moe 20` / `--no-kv-offload` / `--flash-attn on` / `--mlock` / `-t 8`
+  chips are gone. Lesson kept: `--cpu-moe` keeps ALL experts on CPU (GPU runs
+  dense layers only); `--n-cpu-moe N` is the partial split; no SSD/NONE tier in
+  this build — only Engram streams from disk (`--lazy-mode on`). The LAN-server
+  command that works: `-ngl 99 --cpu-moe -fa on --cache-type-k q8_0
+  --cache-type-v q8_0`.**
 - **Installer rebuilds** (all v0.3.3, not uploaded to the GitHub release):
   `141efbc` file browser, `d9ce36d` launch() validation, `c8eebeb` build-mode
   tools, `d78ab08` flags box, `e840b25` 3-tier chip, `3398d93` corrected chip

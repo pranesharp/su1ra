@@ -10,15 +10,10 @@ const CTX_STEPS = [0, 512, 1024, 2048, 4096, 8192, 12288, 16384, 24576, 32768, 4
 // for what it does. Only the ones that matter for MoE / KV-cache / offload.
 const ENGINE_FLAGS = {
   llamacpp: [
-    ['--cpu-moe', 'keep ALL MoE expert tensors on CPU/RAM — the GPU stays idle for MoE models (use the 3-tier split instead)'],
-    ['-ngl 99 --n-cpu-moe 20 -fa on', 'MoE split: all layers on GPU, first 20 layers’ experts on CPU/RAM (rest on GPU) — the safe MoE offload'],
-    ['-ngl 20', 'offload only 20 layers to the GPU (rest on CPU) — the usual MoE split'],
-    ['--n-cpu-moe 20', 'keep the first 20 MoE layers on CPU, the rest on GPU'],
-    ['--no-kv-offload', 'keep the KV cache in RAM instead of VRAM'],
+    ['-ngl 99', 'offload all layers to the GPU (llama.cpp spills what does not fit)'],
+    ['--cpu-moe', 'keep ALL MoE expert tensors on CPU/RAM — the GPU runs the dense layers only'],
+    ['-fa on', 'flash attention — faster, less VRAM'],
     ['--cache-type-k q8_0 --cache-type-v q8_0', 'quantize the KV cache to Q8 — big VRAM saving, near-lossless'],
-    ['--flash-attn on', 'flash attention — faster, less VRAM'],
-    ['--mlock', 'lock the model in RAM so the OS never swaps it out'],
-    ['-t 8', 'CPU threads used for generation'],
   ],
   ollama: [
     ['OLLAMA_FLASH_ATTENTION=1', 'flash attention for the Ollama server — faster, less VRAM'],
@@ -342,7 +337,7 @@ export default function SettingsModal({ status, conversation, accent, sandboxToo
         <input
           type="text"
           spellCheck={false}
-          placeholder={engine === 'ollama' ? 'e.g. OLLAMA_FLASH_ATTENTION=1 OLLAMA_KV_CACHE_TYPE=q8_0' : 'e.g. --cpu-moe -ngl 20'}
+          placeholder={engine === 'ollama' ? 'e.g. OLLAMA_FLASH_ATTENTION=1 OLLAMA_KV_CACHE_TYPE=q8_0' : 'e.g. -ngl 99 --cpu-moe -fa on'}
           value={flagsText[engine] || ''}
           onChange={(e) => changeFlags(engine, e.target.value)}
           title={hint}
@@ -975,7 +970,7 @@ export default function SettingsModal({ status, conversation, accent, sandboxToo
                   {engDetected && (
                     <span className="prompt-note" style={{ margin: 0 }}>// --load-mode mmap --lazy-mode on — reads only the rows each token needs; NVMe strongly recommended</span>
                   )}
-                  <FlagsBox engine="llamacpp" hint="extra llama-server flags appended to every launch (e.g. --cpu-moe, -ngl 20, --no-kv-offload)" />
+                  <FlagsBox engine="llamacpp" hint="extra llama-server flags appended to every launch (e.g. -ngl 99 --cpu-moe -fa on)" />
                 </div>
               )
             })()}

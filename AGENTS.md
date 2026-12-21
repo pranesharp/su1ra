@@ -611,12 +611,16 @@ wipes everything) · /clear (current chat messages only, chat + settings kept) �
   `lms server start`. `_shsplit` is `shlex.split` (quote-aware — `-ot "regex"`
   stays one arg).
 - **MoE offload facts (2026-12-21, verified against llama-server build 13411):**
-  `--cpu-moe` keeps ALL MoE experts on CPU — the GPU sits idle for MoE models;
-  `--n-cpu-moe N` is the partial split (first N layers' experts on CPU, rest on
-  GPU). `-ot` given twice is DEPRECATED (only last value used) and `NONE` is
-  not a buffer type — only `CPU` and `Vulkan0` exist, so there is NO SSD tier;
-  only Engram streams from disk (`--lazy-mode on`). Default chip is
-  `-ngl 99 --n-cpu-moe 20 -fa on`.
+  `--cpu-moe` keeps ALL MoE experts on CPU — the GPU runs the dense layers
+  only; `--n-cpu-moe N` is the partial split (first N layers' experts on CPU,
+  rest on GPU). `-ot` given twice is DEPRECATED (only last value used) and
+  `NONE` is not a buffer type — only `CPU` and `Vulkan0` exist, so there is NO
+  SSD tier; only Engram streams from disk (`--lazy-mode on`). The flags-box
+  chips are the four basics: `-ngl 99`, `--cpu-moe`, `-fa on`,
+  `--cache-type-k q8_0 --cache-type-v q8_0` (the old `-ngl 99 --n-cpu-moe 20
+  -fa on` chip was removed 2026-12-21 — the user's CUDA issue was a system
+  problem, not the app; the LAN-server command that works is
+  `-ngl 99 --cpu-moe -fa on --cache-type-k q8_0 --cache-type-v q8_0`).
 - **Build mode always offers tools (2026-12-20):** the capability probe is a
   heuristic; build mode (`body.code_mode`) sends the full toolset regardless
   (a chatty model answering the probe in text was marked toolless and got no
