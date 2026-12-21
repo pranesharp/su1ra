@@ -604,6 +604,23 @@ wipes everything) · /clear (current chat messages only, chat + settings kept) �
   (`'E:\models' is a folder — pick the .gguf file inside it`) and a non-.gguf
   file with a clear error; fallback to `find_ggufs()[0]` only when no path was
   given. (A folder handed to llama-server `-m` fails as "Permission denied".)
+- **Startup flags box (2026-12-21):** `launch_flags_ollama|llamacpp|lmstudio`
+  settings (SettingsModal `FlagsBox`, debounced autosave, survive restart);
+  clickable default chips (hover = description). `_flag_args` appends to the
+  llama-server command, Ollama turns `KEY=VALUE` into env, LM Studio appends to
+  `lms server start`. `_shsplit` is `shlex.split` (quote-aware — `-ot "regex"`
+  stays one arg).
+- **MoE offload facts (2026-12-21, verified against llama-server build 13411):**
+  `--cpu-moe` keeps ALL MoE experts on CPU — the GPU sits idle for MoE models;
+  `--n-cpu-moe N` is the partial split (first N layers' experts on CPU, rest on
+  GPU). `-ot` given twice is DEPRECATED (only last value used) and `NONE` is
+  not a buffer type — only `CPU` and `Vulkan0` exist, so there is NO SSD tier;
+  only Engram streams from disk (`--lazy-mode on`). Default chip is
+  `-ngl 99 --n-cpu-moe 20 -fa on`.
+- **Build mode always offers tools (2026-12-20):** the capability probe is a
+  heuristic; build mode (`body.code_mode`) sends the full toolset regardless
+  (a chatty model answering the probe in text was marked toolless and got no
+  tools array). `ollama_native` honors `/caps tools on|off` overrides.
 - **Harnesses** (in `report/report/`, run with
   `XDG_DATA_HOME=$(mktemp -d) APPDATA=$(mktemp -d) .venv/Scripts/python.exe
   report/report/<name>.py` on Windows): repro-engines-{adapter,commands,launch,
@@ -611,7 +628,7 @@ wipes everything) · /clear (current chat messages only, chat + settings kept) �
   repro-context-note.py, repro-update-check.py, repro-think-levels.py,
   repro-chat-naming.py, repro-resource-cart.py, repro-split-thinking.mjs,
   repro-tool-loop.py, repro-mode-prompts.py, repro-engine-switches.py,
-  repro-editor*.py. Pre-existing failure: repro-engines-launch.py (1, stale
+  repro-editor*.py, repro-gguf-browser.py. Pre-existing failure: repro-engines-launch.py (1, stale
   reclaim, Windows `_cmdline` stub). Pruned 2026-12-20: repro-build-cache.py
   (Windows harness setup failures), repro-websearch-datetime.py (stale), and
   the duplicate report/AGENTS.md.

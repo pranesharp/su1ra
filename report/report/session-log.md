@@ -2663,3 +2663,50 @@ Short account of the commits on top of the v0.3.3 multi-engine release:
 - Open: live UI click-through of the new toggles/labels; real llama-server launch
   with aux/engram flags (Qwen4 GGUF download pending); per-engine feature toggles
   + first-class Unsloth / LM Studio profiles (fplan, not started).
+
+# Su1ra work session — 2026-12-20/21 (file browser, build-mode tools, startup flags, MoE offload)
+
+Commits on top of the 2026-12-19 session:
+
+- **`2ddc032` — model file browser.** `GgufBrowser.jsx` (`[ browse ]` in the
+  llama.cpp launcher in SettingsModal + EngineIntro) lists every drive root,
+  navigates folders, shows `.gguf` files with size/kind, recursive search
+  (`root` + query). Backend `launch_profiles.browse_dir()`, `search_ggufs()`
+  (skips hidden/system dirs, cap 200), `gguf_info(path)`; routes
+  `GET /api/provider/gguf/browse|search|info`. `detect_aux` now scans the
+  model's OWN directory. Harness `repro-gguf-browser.py` ALL PASS.
+- **`5ac5997` — launch() path validation.** A folder path or non-.gguf file
+  given as `gguf` returns a clear error instead of falling back to a scanned
+  model (a folder handed to llama-server `-m` fails as "Permission denied").
+- **`b05faf6` — build mode always offers tools.** The capability probe is a
+  heuristic (a chatty model answering the probe in text was marked toolless,
+  so build mode sent no `tools` array and the model replied "I cannot execute
+  operating system commands"). Build mode (`body.code_mode`) now always sends
+  the full toolset; the probe only gates casual mode's read+compute tier.
+  `ollama_native` honors `/caps tools on|off` overrides too.
+  `repro-tool-loop.py` ALL 10 tool cases pass.
+- **`ae1b172` — startup flags box per engine.** `launch_flags_ollama|llamacpp|
+  lmstudio` settings (debounced autosave, survive restart); SettingsModal
+  `FlagsBox` with clickable default chips (hover = description); `_flag_args`
+  appends to the llama-server command, Ollama turns `KEY=VALUE` into env,
+  LM Studio appends to `lms server start`. `_shsplit` is `shlex.split`
+  (quote-aware — `-ot "regex"` survives as one arg).
+- **`e840b25` → `3398d93` — MoE offload chip corrected.** First chip was a
+  3-tier `-ot "…=CPU"` + `-ot "…=NONE"` split; the user's llama-server (build
+  13411) rejected it: `-ot` twice is DEPRECATED (only last value used) and
+  `NONE` is not a buffer type — only `CPU` and `Vulkan0` exist. Replaced with
+  `-ngl 99 --n-cpu-moe 20 -fa on`; `--cpu-moe` relabelled ("GPU stays idle for
+  MoE models"). **Lesson: `--cpu-moe` keeps ALL experts on CPU — the GPU sits
+  idle for MoE models; `--n-cpu-moe N` is the partial split. There is no
+  SSD/NONE tier in this llama.cpp build; only Engram streams from disk
+  (`--lazy-mode on`).**
+- **Installer rebuilds** (all v0.3.3, not uploaded to the GitHub release):
+  `141efbc` file browser, `d9ce36d` launch() validation, `c8eebeb` build-mode
+  tools, `d78ab08` flags box, `e840b25` 3-tier chip, `3398d93` corrected chip
+  (SHA256 `9e455c50…`, 30,778,398 bytes, built 19:23:35).
+- **`66bceb9` — AGENTS.md** file browser + launch() validation notes.
+- Open: installer not run; browser UI / flags box / chips not click-verified in
+  the app; `-ot`/`NONE` finding not yet in AGENTS.md (this commit); per-engine
+  feature toggles + first-class Unsloth / LM Studio profiles still fplan-only;
+  Qwen4 Engram sidecar file (`.gguf_file`) not detected — only in-header
+  `per_layer_token_embd` / `qwen4*` arch is checked.
