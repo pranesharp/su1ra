@@ -341,6 +341,25 @@ def _aux_enabled(setting_key):
     return store.get_setting(setting_key) != "0"
 
 
+# Extra startup flags the user saves per engine (settings launch_flags_<engine>).
+# Appended verbatim (shlex-split) to the launch command on every launch, so a
+# MoE offload flag like --cpu-moe is typed once and survives restarts.
+_FLAGS_KEY = "launch_flags_%s"
+
+
+def engine_flags(engine):
+    return (store.get_setting(_FLAGS_KEY % engine) or "").strip()
+
+
+def set_engine_flags(engine, text):
+    store.set_setting(_FLAGS_KEY % engine, (text or "").strip())
+
+
+def _flag_args(engine):
+    text = engine_flags(engine)
+    return _shsplit(text) if text else []
+
+
 def _gguf_kv(path):
     """Read the GGUF header metadata into a dict (key -> value). Arrays are
     skipped (only the scalar/string keys matter here: architecture, context
@@ -454,8 +473,10 @@ def options():
             "mmproj_enabled": _aux_enabled("launch_llamacpp_mmproj"),
             "mtp_enabled": _aux_enabled("launch_llamacpp_mtp"),
             "engram_enabled": _engram_enabled(),
+            "flags": engine_flags("llamacpp"),
         },
         "lmstudio": lm,
+        "lmstudio_flags": engine_flags("lmstudio"),
         "custom": custom_profiles(),
         "running": spawned_names(),
     }
@@ -626,6 +647,12 @@ def launch(profile, gguf=None, ctx=8192, port=None, name=None, command=None, cwd
             if engram_info(gguf).get("detected") and _engram_enabled():
                 cmd += ["--load-mode", "mmap", "--lazy-mode", "on"]
                 aux_used["engram"] = "lazy"
+            # user-saved startup flags (e.g. --cpu-moe, -ngl 20) — appended last
+            # so they can override the defaults above
+            flags = _flag_args("llamacpp")
+            if flags:
+                cmd += flags
+                aux_used["flags"] = " ".join(flags)
             store.set_setting("launch_llamacpp_gguf", gguf)  # one-click reuses what worked
             proc = _spawn("llamacpp", cmd)
             url = f"http://127.0.0.1:{port}/v1"
@@ -639,7 +666,7 @@ def launch(profile, gguf=None, ctx=8192, port=None, name=None, command=None, cwd
         if profile == "lmstudio":
             if not find_lms():
                 return {"ok": False, "error": "lms CLI not found — install LM Studio and its lms CLI, load a model in its UI"}
-            res = subprocess.run(["lms", "server", "start"], capture_output=True, text=True, timeout=30)
+            res = subprocess.run(["lms", "server", "start", *_flag_args("lmstudio")], capture_output=True, text=True, timeout=30)
             url = "http://127.0.0.1:1234/v1"
             return {"ok": res.returncode == 0, "url": url, "profile": "lmstudio",
                     "log": (res.stderr or res.stdout or "")[:300],

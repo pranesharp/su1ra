@@ -6,6 +6,29 @@ import GgufBrowser from './GgufBrowser'
 
 const CTX_STEPS = [0, 512, 1024, 2048, 4096, 8192, 12288, 16384, 24576, 32768, 49152, 50000, 65536, 131072]
 
+// Default startup flags per engine — click to append to the flags box, hover
+// for what it does. Only the ones that matter for MoE / KV-cache / offload.
+const ENGINE_FLAGS = {
+  llamacpp: [
+    ['--cpu-moe', 'keep ALL MoE expert tensors on CPU/RAM — the model loads on the GPU but experts stay in system memory'],
+    ['-ngl 20', 'offload only 20 layers to the GPU (rest on CPU) — the usual MoE split'],
+    ['--n-cpu-moe 20', 'keep the first 20 MoE layers on CPU, the rest on GPU'],
+    ['--no-kv-offload', 'keep the KV cache in RAM instead of VRAM'],
+    ['--cache-type-k q8_0 --cache-type-v q8_0', 'quantize the KV cache to Q8 — big VRAM saving, near-lossless'],
+    ['--flash-attn on', 'flash attention — faster, less VRAM'],
+    ['--mlock', 'lock the model in RAM so the OS never swaps it out'],
+    ['-t 8', 'CPU threads used for generation'],
+  ],
+  ollama: [
+    ['OLLAMA_FLASH_ATTENTION=1', 'flash attention for the Ollama server — faster, less VRAM'],
+    ['OLLAMA_KV_CACHE_TYPE=q8_0', 'quantize the KV cache to Q8 — big VRAM saving'],
+    ['OLLAMA_KV_CACHE_TYPE=q4_0', 'quantize the KV cache to Q4 — maximum VRAM saving, some quality loss'],
+    ['OLLAMA_NUM_PARALLEL=1', 'one request at a time — frees the extra KV-cache slots'],
+    ['OLLAMA_MAX_LOADED_MODELS=1', 'keep only one model resident in memory'],
+  ],
+  lmstudio: [],
+}
+
 // canonical values = the backend's (off/low/medium/high/on — on = uncapped),
 // shown with the short UI words; App resolves the level at send time. low/high
 // carry effort GUIDANCE in the system prompt (ollama's own trick), so they do
@@ -146,7 +169,7 @@ function ModelSelect({ label, value, onChange, models }) {
   )
 }
 
-export default function SettingsModal({ status, conversation, accent, sandboxTools, sandboxBackend, model, models, loadout, view, onViewChange, bgBrightness, bgContrast, engine, engineVulkan, engineIgpu, provider, compatBaseUrl, compatApiKeySet, compatMaxTokens, launchProfiles, llamacppAux, onLaunched, workspace, defaultSystemPrompt, defaultSystemPromptCasual, mode, onSave, onClose, onOpenModels, onServerChanged, onLaunchServer, websearchApi, websearchSearxngUrl, websearchBraveKeySet }) {
+export default function SettingsModal({ status, conversation, accent, sandboxTools, sandboxBackend, model, models, loadout, view, onViewChange, bgBrightness, bgContrast, engine, engineVulkan, engineIgpu, provider, compatBaseUrl, compatApiKeySet, compatMaxTokens, launchProfiles, llamacppAux, launchFlags, onLaunched, workspace, defaultSystemPrompt, defaultSystemPromptCasual, mode, onSave, onClose, onOpenModels, onServerChanged, onLaunchServer, websearchApi, websearchSearxngUrl, websearchBraveKeySet }) {
   const [ollamaUrl, setOllamaUrl] = useState(status?.url || 'http://localhost:11434')
   // which SERVER su1ra talks to (ollama native | any OpenAI-compatible /v1).
   // NOT the `engine` prop below — that stays the ollama DEVICE selector.
@@ -281,6 +304,66 @@ export default function SettingsModal({ status, conversation, accent, sandboxToo
   const [launchCtx, setLaunchCtx] = useState('8192')
   const [browserOpen, setBrowserOpen] = useState(false)
   const [pickedInfo, setPickedInfo] = useState(null)
+  const [flagsText, setFlagsText] = useState({ ollama: '', llamacpp: '', lmstudio: '' })
+  const flagsInitRef = useRef(false)
+
+  // startup flags: seed once from the persisted settings (mount-time DB truth)
+  useEffect(() => {
+    if (flagsInitRef.current || !launchFlags) return
+    flagsInitRef.current = true
+    setFlagsText({ ollama: launchFlags.ollama || '', llamacpp: launchFlags.llamacpp || '', lmstudio: launchFlags.lmstudio || '' })
+  }, [launchFlags])
+
+  // debounced save of the flags box (500ms, same as the other text inputs)
+  const flagsTimerRef = useRef(null)
+  function changeFlags(engine, value) {
+    setFlagsText((f) => ({ ...f, [engine]: value }))
+    clearTimeout(flagsTimerRef.current)
+    flagsTimerRef.current = setTimeout(() => {
+      commitNow({ launchFlags: { ...flagsTextRef.current, [engine]: value } })
+    }, 500)
+  }
+  const flagsTextRef = useRef(flagsText)
+  flagsTextRef.current = flagsText
+  useEffect(() => () => clearTimeout(flagsTimerRef.current), [])
+
+  function appendFlag(engine, flag) {
+    const cur = (flagsText[engine] || '').trim()
+    if (cur.split(/\s+/).includes(flag)) return
+    changeFlags(engine, cur ? `${cur} ${flag}` : flag)
+  }
+
+  function FlagsBox({ engine, hint }) {
+    const chips = ENGINE_FLAGS[engine] || []
+    return (
+      <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 4 }}>
+        <span>Startup flags — saved per engine, added on every launch</span>
+        <input
+          type="text"
+          spellCheck={false}
+          placeholder={engine === 'ollama' ? 'e.g. OLLAMA_FLASH_ATTENTION=1 OLLAMA_KV_CACHE_TYPE=q8_0' : 'e.g. --cpu-moe -ngl 20'}
+          value={flagsText[engine] || ''}
+          onChange={(e) => changeFlags(engine, e.target.value)}
+          title={hint}
+        />
+        {chips.length > 0 && (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+            {chips.map(([flag, desc]) => (
+              <button
+                key={flag}
+                className="btn-ghost"
+                title={desc}
+                onClick={() => appendFlag(engine, flag)}
+                style={{ fontSize: 11 }}
+              >
+                {flag}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    )
+  }
 
   // launch options (binaries, ggufs) — fetched when the compat panel shows
   useEffect(() => {
@@ -891,6 +974,7 @@ export default function SettingsModal({ status, conversation, accent, sandboxToo
                   {engDetected && (
                     <span className="prompt-note" style={{ margin: 0 }}>// --load-mode mmap --lazy-mode on — reads only the rows each token needs; NVMe strongly recommended</span>
                   )}
+                  <FlagsBox engine="llamacpp" hint="extra llama-server flags appended to every launch (e.g. --cpu-moe, -ngl 20, --no-kv-offload)" />
                 </div>
               )
             })()}
@@ -902,6 +986,7 @@ export default function SettingsModal({ status, conversation, accent, sandboxToo
                 <span className="prompt-note" style={{ margin: 0 }}>// via lms — load a model in LM Studio's own UI</span>
               </div>
             )}
+            {launchOpts?.lmstudio && <FlagsBox engine="lmstudio" hint="extra arguments appended to `lms server start`" />}
             {profiles.map((p) => (
               <div className="prompt-actions" key={p.name}>
                 <button className="btn-accent" disabled={!!launchBusy} onClick={() => doLaunch(p.name)}>
@@ -941,6 +1026,7 @@ export default function SettingsModal({ status, conversation, accent, sandboxToo
         <>
         <div className="hub-launch">
           <div className="hub-title">Engine — CPU or GPU for the Ollama server</div>
+          <FlagsBox engine="ollama" hint="KEY=VALUE pairs become env vars for the Ollama server su1ra starts (e.g. OLLAMA_FLASH_ATTENTION=1)" />
           <div className="hub-sub">applies when Su1ra starts the server — restart below to take effect</div>
         </div>
         <label>

@@ -42,10 +42,19 @@ def engine_env():
             "OLLAMA_VULKAN": "0",
             "GGML_VK_VISIBLE_DEVICES": "-1",
         }
-    return {
+    env = {
         "OLLAMA_VULKAN": "1" if get_setting("engine_vulkan") == "1" else "0",
         "OLLAMA_IGPU_ENABLE": "1" if get_setting("engine_igpu") == "1" else "0",
     }
+    # user-saved startup flags for the ollama engine: KEY=VALUE pairs become
+    # env vars for the spawned server (e.g. OLLAMA_FLASH_ATTENTION=1,
+    # OLLAMA_KV_CACHE_TYPE=q8_0); bare words are ignored
+    for tok in (get_setting("launch_flags_ollama") or "").split():
+        if "=" in tok:
+            k, v = tok.split("=", 1)
+            if k.strip():
+                env[k.strip()] = v.strip()
+    return env
 
 
 def _run_capture(cmd, timeout=8):
