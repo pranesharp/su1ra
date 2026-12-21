@@ -10,7 +10,8 @@ const CTX_STEPS = [0, 512, 1024, 2048, 4096, 8192, 12288, 16384, 24576, 32768, 4
 // for what it does. Only the ones that matter for MoE / KV-cache / offload.
 const ENGINE_FLAGS = {
   llamacpp: [
-    ['--cpu-moe', 'keep ALL MoE expert tensors on CPU/RAM — the model loads on the GPU but experts stay in system memory'],
+    ['--cpu-moe', 'keep ALL MoE expert tensors on CPU/RAM — the GPU stays idle for MoE models (use the 3-tier split instead)'],
+    ['-ngl 99 -ot "blk\\.([0-9]|1[0-9]|2[0-1])\\.ffn_.*_exps=CPU" -ot "blk\\.(2[2-9]|3[0-9])\\.ffn_.*_exps=NONE" -fa on', '3-tier MoE split: all layers on GPU, layers 0-21 experts in DRAM, layers 22-39 experts mmap’d on SSD (Qwen4-35B-A3B, 40 layers)'],
     ['-ngl 20', 'offload only 20 layers to the GPU (rest on CPU) — the usual MoE split'],
     ['--n-cpu-moe 20', 'keep the first 20 MoE layers on CPU, the rest on GPU'],
     ['--no-kv-offload', 'keep the KV cache in RAM instead of VRAM'],
