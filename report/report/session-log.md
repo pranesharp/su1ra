@@ -2711,7 +2711,8 @@ Commits on top of the 2026-12-19 session:
   tools, `d78ab08` flags box, `e840b25` 3-tier chip, `3398d93` corrected chip
   (SHA256 `9e455c50...`, 30,778,398 bytes, built 19:23:35), `d57d2b6` chip
   cleanup, `82f7c64` with Extensions manager Phase 0 (SHA256 `1212115d...`,
-  30,785,997 bytes, built 2026-12-28 19:10).
+  30,785,997 bytes, built 2026-12-28 19:10), `65a7104` diffusion Phase 0
+  (SHA256 `555131b2...`, 30,828,965 bytes, built 2026-12-28 21:29).
 - **`66bceb9` — AGENTS.md** file browser + launch() validation notes.
 - Open: installer not run; browser UI / flags box / chips not click-verified in
   the app; `-ot`/`NONE` finding not yet in AGENTS.md (this commit); per-engine

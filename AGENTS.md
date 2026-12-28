@@ -813,6 +813,13 @@ wipes everything) · /clear (current chat messages only, chat + settings kept) �
   `089b1e5e...`, still v0.3.3) but NOT yet uploaded to the release. Pending:
   upload + SHA256 checksums + terminal-styled landing page wired to
   `releases/latest/download/Su1ra-setup-x64.exe`.
+- Latest local rebuild: 2026-12-28 21:29 (on `65a7104`, diffusion Phase 0 —
+  `diffusion_profiles`, `generate_image`, EngineIntro diffusion cards), SHA256
+  `555131b237b15aa5c5066e4cdc937bd87cb442ace94d4d8d5f92d032dc6e6422`,
+  30,828,965 bytes, still v0.3.3. Built via `packaging\build-windows.bat`
+  (yarn build → PyInstaller 6.22.3 → ISCC 15.3s); bundle verified to carry
+  `agent_loop`/`diffusion`/`tool_registry` in the PYZ and the diffusion strings
+  in the bundled JS. Not uploaded.
 
 ## Parked / someday (from report/report/fplan.md)
 
