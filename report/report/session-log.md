@@ -2709,7 +2709,9 @@ Commits on top of the 2026-12-19 session:
 - **Installer rebuilds** (all v0.3.3, not uploaded to the GitHub release):
   `141efbc` file browser, `d9ce36d` launch() validation, `c8eebeb` build-mode
   tools, `d78ab08` flags box, `e840b25` 3-tier chip, `3398d93` corrected chip
-  (SHA256 `9e455c50…`, 30,778,398 bytes, built 19:23:35).
+  (SHA256 `9e455c50...`, 30,778,398 bytes, built 19:23:35), `d57d2b6` chip
+  cleanup, `82f7c64` with Extensions manager Phase 0 (SHA256 `1212115d...`,
+  30,785,997 bytes, built 2026-12-28 19:10).
 - **`66bceb9` — AGENTS.md** file browser + launch() validation notes.
 - Open: installer not run; browser UI / flags box / chips not click-verified in
   the app; `-ot`/`NONE` finding not yet in AGENTS.md (this commit); per-engine
@@ -2817,4 +2819,5 @@ Uncommitted working-tree changes (user asked to leave them uncommitted).
   skills packs + `/skill` (Phase 3), import/export + per-chat scoping +
   approval prompts (Phase 4); non-tool feature toggles (auto-context listing
   note, auto-title, sysmon, /web pane, editor pane, update check) not added.
-  Windows installer NOT rebuilt.
+  Windows installer rebuilt 2026-12-28 with the Extensions manager (Phase 0) —
+  see "Installer rebuilds".
