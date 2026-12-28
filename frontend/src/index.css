@@ -554,6 +554,25 @@ button {
   margin-top: 6px;
 }
 
+/* call_subagent card (ChatView SubagentBlock) */
+.subagent-body {
+  margin-top: 6px;
+}
+
+.subagent-note {
+  color: var(--muted);
+  font-size: 11px;
+  margin-bottom: 4px;
+}
+
+.subagent-trace {
+  margin-top: 6px;
+  color: var(--faint);
+  font-size: 11px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .tool-load:hover {
   color: var(--accent-bright);
 }

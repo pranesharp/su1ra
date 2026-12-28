@@ -84,6 +84,45 @@ function ToolOutputBlock({ content }) {
   )
 }
 
+// call_subagent tool output: "[subagent · model · N rounds · M tool calls]"
+// header, optional [timed out]/[subagent error] notes, the final answer, and
+// a trailing "[trace: ...]" line. Rendered as a collapsible card.
+function SubagentBlock({ content }) {
+  const lines = content.split('\n')
+  const header = lines[0] || ''
+  const last = lines[lines.length - 1] || ''
+  const hasTrace = last.startsWith('[trace:')
+  const end = hasTrace ? lines.length - 1 : lines.length
+  const notes = []
+  let i = 1
+  while (i < end && /^\[(timed out|subagent error)/.test(lines[i])) {
+    notes.push(lines[i])
+    i += 1
+  }
+  const answer = lines.slice(i, end).join('\n').trim()
+  const trace = hasTrace ? last.slice('[trace:'.length, -1).trim() : ''
+  const label = header.replace(/^\[subagent · /, '').replace(/\]$/, '')
+  const [open, setOpen] = useState(false)
+  return (
+    <div className="tool subagent">
+      <div className="tool-label" onClick={() => setOpen((v) => !v)}>
+        {open ? '▾' : '▸'} subagent · {label}
+      </div>
+      {open && (
+        <div className="subagent-body">
+          {notes.map((n, k) => (
+            <div key={k} className="subagent-note">
+              {n}
+            </div>
+          ))}
+          <pre className="tool-out">{answer}</pre>
+          {trace && trace !== 'none' && <div className="subagent-trace">trace: {trace}</div>}
+        </div>
+      )}
+    </div>
+  )
+}
+
 function lastHtmlBlock(text) {
   const blocks = [...text.matchAll(/```html\n([\s\S]*?)(```|$)/gi)]
   return blocks.length ? blocks[blocks.length - 1][1].replace(/\n$/, '') : null
@@ -435,7 +474,11 @@ export default function ChatView({ messages, status, streaming, showStats, onLoa
               </div>
             ) : m.role === 'tool' ? (
               <div key={m.id} className="msg tool-msg">
-                <ToolOutputBlock content={m.content} />
+                {(m.content || '').startsWith('[subagent · ') ? (
+                  <SubagentBlock content={m.content} />
+                ) : (
+                  <ToolOutputBlock content={m.content} />
+                )}
               </div>
             ) : (
               <div key={m.id} className="msg assistant">

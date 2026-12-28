@@ -19,6 +19,15 @@ from pydantic import BaseModel
 
 import httpx
 
+import agent_loop
+from agent_loop import (
+    INLINE_DOC_CHARS,
+    MAX_TOOL_ROUNDS,
+    RAW_FETCH_CHARS,
+    SUMMARIZE_INPUT_CHARS,
+    clean_resource_items,
+    format_resource_request,
+)
 import documents
 import doc_builders
 import gpumon
@@ -279,9 +288,6 @@ def build_run_argv(filename):
         return [exe, filename], {}
     return None, f".{ext.lstrip('.') or '?'} files are saved but not runnable here"
 
-MAX_TOOL_ROUNDS = 3
-MAX_RESULT_CHARS = 12000
-
 TOOLS = [
     {
         "type": "function",
@@ -525,6 +531,43 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "call_subagent",
+            "description": (
+                "Delegate a focused, self-contained sub-task to a fresh sub-agent with its "
+                "own clean context (it does NOT see this conversation) and get back only its "
+                "final answer plus a compact trace of the tools it called — its transcript "
+                "never enters this chat. Use it to keep your own context small: inspect files "
+                "and report findings, research a question, run a calculation or check, or (in "
+                "build mode with mode='build') make a bounded set of file edits. The sub-agent "
+                "runs on the parent model by default (or the model named in 'model' / the "
+                "subagent_model setting) with a restricted tool set, a short round budget and a "
+                "timeout. Named sub-agent profiles may be configured (e.g. a 'Cyber' profile on "
+                "a different model/server for security work, a '3D' profile for 3D tasks) — pass "
+                "profile='<label>' to route the task to that profile; the configured profiles "
+                "are listed at the end of this description when any exist. Give it a complete, "
+                "self-contained task (what to do, where, what to return) — it cannot ask "
+                "follow-up questions. Do not delegate work that needs this conversation's "
+                "history unless you include that context in 'context'."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "task": {"type": "string", "description": "Complete, self-contained instruction for the sub-agent: what to do and what to return"},
+                    "profile": {"type": "string", "description": "Optional sub-agent profile label (e.g. 'Cyber', '3D') — picks that profile's model, server and think settings; see the profile list in this tool's description. Overrides the 'model' arg and the subagent_model setting"},
+                    "model": {"type": "string", "description": "Optional model name for the sub-agent — overrides the profile model, the subagent_model setting and the parent model (per-call arg > profile > subagent_model setting > parent model)"},
+                    "mode": {"type": "string", "enum": ["read", "build"], "description": "'read' (default): read/compute tools only; 'build': also allows file writes and builders (build mode only)"},
+                    "context": {"type": "string", "description": "Optional background the sub-agent needs (file paths, snippets, constraints)"},
+                    "max_rounds": {"type": "integer", "description": "Max tool rounds for the sub-agent (default 3, hard cap 5)"},
+                    "timeout_s": {"type": "integer", "description": "Timeout in seconds for the whole sub-agent run (default 120, cap 300)"},
+                    "think": {"type": "boolean", "description": "Whether the sub-agent thinks (default: the subagent_think setting, else false — faster)"},
+                },
+                "required": ["task"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "build_pptx",
             "description": (
                 "Build a real .pptx presentation from a structured outline. ALWAYS prefer "
@@ -653,135 +696,6 @@ TOOLS = [
 ]
 
 
-def format_ws_result(res):
-    """One-line-ish human text for a workspace tool result dict."""
-    if not res.get("ok"):
-        return f"[denied/error: {res.get('error')}]"
-    if "entries" in res:
-        if not res["entries"]:
-            return f"[{res['path'] or '.'}/ — empty]"
-        lines = [f"[{(d['name'] + '/') if d['dir'] else d['name']}" + ("" if d["dir"] else f" ({d['size']}b)") + "]" for d in res["entries"]]
-        return f"[{res['path'] or '.'}/]\n" + "\n".join(lines)
-    if "content" in res:
-        note = f" ({res['chars']} chars total, truncated)" if res.get("truncated") else f" ({res['chars']} chars)"
-        return f"[{res['path']}{note}]\n{res['content']}"
-    if "replaced" in res:
-        return f"[edited {res['path']}: 1 anchor replaced]"
-    if "exists" in res:
-        return f"[folder {res['path']}" + (" — already existed]" if res["exists"] else " — created]")
-    return f"[{res.get('path', 'ok')}: {res.get('chars', 0)} chars written]"
-
-
-def format_pptx_result(res):
-    """Human text for a build_pptx tool result."""
-    if not res.get("ok"):
-        return f"[pptx error: {res.get('error')}]"
-    lines = [f"[pptx ok] {res['path']} · {res['slides']} slide(s) · theme {res['theme']} · preview: {res['preview']}"]
-    lines += [f"[warn] {w}" for w in res.get("warnings", [])]
-    return "\n".join(lines)
-
-
-def format_doc_result(res, label):
-    """Human text for a build_xlsx/docx/pdf tool result."""
-    if not res.get("ok"):
-        return f"[{label} error: {res.get('error')}]"
-    summary = (
-        f"{res['sheets']} sheet(s)" if "sheets" in res else f"{res['blocks']} block(s)"
-    )
-    lines = [f"[{label} ok] {res['path']} · {summary} · preview: {res['preview']}"]
-    lines += [f"[warn] {w}" for w in res.get("warnings", [])]
-    return "\n".join(lines)
-
-
-def read_document_slice(conversation_id, arguments):
-    """Return a slice of a stored document's text, addressed by its [doc N] label."""
-    try:
-        doc_num = int(arguments.get("doc"))
-    except (TypeError, ValueError):
-        return "[read_document: 'doc' must be the number from the [doc N] label]"
-    offset = arguments.get("offset") or 0
-    limit = arguments.get("limit") or INLINE_DOC_CHARS
-    try:
-        offset = max(0, int(offset))
-        limit = max(1, min(int(limit), 20000))
-    except (TypeError, ValueError):
-        return "[read_document: offset/limit must be integers]"
-    docs = [
-        a for a in store.get_attachments_for_conversation(conversation_id)
-        if a.get("kind") == "document"
-    ]
-    if doc_num < 1 or doc_num > len(docs):
-        return f"[read_document: no document [doc {doc_num}] in this chat — available: 1..{len(docs)}]"
-    ref = store.get_attachment(docs[doc_num - 1]["id"])
-    text = (ref or {}).get("text") or ""
-    if not text:
-        return f"[read_document: [doc {doc_num}] has no extractable text]"
-    chunk = text[offset:offset + limit]
-    end = offset + len(chunk)
-    header = f"[doc {doc_num} · {ref['filename']} · chars {offset}-{end} of {len(text)}]"
-    if end < len(text):
-        header += f"\n(more remains — call read_document again with offset={end})"
-    return f"{header}\n{chunk}"
-
-
-MAX_RESOURCE_ITEMS = 10
-# Raw fetch cap per cart item: raw text is the default because summarization
-# strips the exact signatures/types/patterns that fix hallucinations; long
-# pages are fine because read_document paginates.
-RAW_FETCH_CHARS = 150_000
-# Summarize mode feeds at most this much page text to the one-shot model call.
-SUMMARIZE_INPUT_CHARS = 60_000
-
-
-def clean_resource_items(raw):
-    """Normalize request_resources args — normalize-don't-reject: a single
-    dict or bare string is accepted as a one-item list, junk is dropped,
-    strings are trimmed, count clamped to 10. Raises ValueError with a
-    teaching message when nothing usable remains."""
-    if isinstance(raw, (str, dict)):
-        raw = [raw]
-    if not isinstance(raw, list):
-        raise ValueError("pass 'items': 1-10 entries, each with a 'topic' (and ideally a 'why')")
-    items = []
-    for entry in raw[: MAX_RESOURCE_ITEMS * 5]:
-        if isinstance(entry, str):
-            entry = {"topic": entry}
-        if not isinstance(entry, dict):
-            continue
-        topic = str(entry.get("topic") or "").strip()
-        if not topic:
-            continue
-        item = {"topic": topic[:300], "why": str(entry.get("why") or "").strip()[:500]}
-        hint = str(entry.get("search_hint") or "").strip()
-        if hint:
-            item["search_hint"] = hint[:300]
-        items.append(item)
-        if len(items) >= MAX_RESOURCE_ITEMS:
-            break
-    if not items:
-        raise ValueError("need 1-10 items, each with a 'topic' the user can search for (plus a short 'why')")
-    return items
-
-
-def format_resource_request(items):
-    """Human/tool-result text for a stored resource request: echo the topics
-    back and teach the stop-and-wait contract."""
-    lines = ["[resource request sent to the user]"]
-    for i, it in enumerate(items, 1):
-        line = f"{i}. {it['topic']}"
-        if it.get("why"):
-            line += f" — {it['why']}"
-        if it.get("search_hint"):
-            line += f" (search hint: {it['search_hint']})"
-        lines.append(line)
-    lines.append(
-        "STOP generating now and wait — do not write code or call more tools. "
-        "The user will reply with the resources attached as [doc N] documents (or a "
-        "decline); then consult them with read_document before continuing."
-    )
-    return "\n".join(lines)
-
-
 # Reasoning is NOT replayed into context: every past turn's <think> block
 # would otherwise accumulate forever (old chats drown small ctx windows, and
 # re-reading its own old reasoning invites the model to think even more).
@@ -851,35 +765,6 @@ def build_history(rows):
     return out
 
 
-def accumulate_tool_calls(acc, incoming):
-    for tc in incoming:
-        fn = tc.get("function") or {}
-        name = fn.get("name") or ""
-        args = fn.get("arguments")
-        if (
-            acc
-            and acc[-1]["name"] == name
-            and isinstance(args, str)
-            and isinstance(acc[-1]["args"], str)
-        ):
-            acc[-1]["args"] += args
-        else:
-            acc.append({"name": name, "args": args if isinstance(args, (str, dict)) else {}})
-    return acc
-
-
-def finalize_tool_call(entry):
-    args = entry["args"]
-    if isinstance(args, str):
-        try:
-            args = json.loads(args) if args.strip() else {}
-        except json.JSONDecodeError:
-            args = {"code": args}
-    if not isinstance(args, dict):
-        args = {}
-    return {"function": {"name": entry["name"], "arguments": args}}
-
-
 _TOOL_NAMES = frozenset(t["function"]["name"] for t in TOOLS)
 
 # Tool tiers: WHAT the model may touch, split from the mode flag.
@@ -890,115 +775,9 @@ _TOOL_NAMES = frozenset(t["function"]["name"] for t in TOOLS)
 # Extensions manager's Built-ins tab); EVERYWHERE_TOOLS stays the same shape.
 _EVERYWHERE = tool_registry.everywhere_ids()
 EVERYWHERE_TOOLS = [t for t in TOOLS if t["function"]["name"] in _EVERYWHERE]
-# Literal special tokens models leak into content when they break their own
-# tool-call template (observed: Qwen3.8 emitting "<|tool_call|>call:read_document[doc:1]").
-_SPECIAL_TOKEN_RE = re.compile(r"<\|/?tool_(?:call|response)\|?>|</?tool_call>", re.I)
-
-
-def _coerce_scalar(v):
-    v = v.strip().strip('"\'')
-    if v.lower() in ("true", "false"):
-        return v.lower() == "true"
-    try:
-        return int(v)
-    except ValueError:
-        pass
-    try:
-        return float(v)
-    except ValueError:
-        pass
-    return v
-
-
-def _kv_args(inner):
-    """'doc:1, offset:0' / 'doc=1' -> {'doc': 1, 'offset': 0} (best effort)."""
-    args = {}
-    for part in re.split(r"[,;\n]+", inner):
-        if ":" in part:
-            k, _, v = part.partition(":")
-        elif "=" in part:
-            k, _, v = part.partition("=")
-        else:
-            continue
-        k = k.strip().strip('"\'')
-        if k and k not in args:
-            args[k] = _coerce_scalar(v)
-    return args
-
-
 def detect_content_tool_call(text):
-    body = text.strip()
-    if "<tool_call>" in body:
-        body = body.replace("<tool_call>", "").replace("<" + "/tool_call>", "").strip()
-    if _SPECIAL_TOKEN_RE.search(body):
-        body = _SPECIAL_TOKEN_RE.sub(" ", body).strip()
-    if body.startswith("```"):
-        lines = body.splitlines()
-        if len(lines) >= 2:
-            body = "\n".join(lines[1:-1]).strip()
-    if not body.startswith("{"):
-        # Healed shapes: "call:NAME[k:v,...]", 'NAME({...})', 'NAME[k:v]' —
-        # the model's tool call leaked as plain text (possibly mid-prose,
-        # after a </think>, or with trailing junk). Run the tool instead of
-        # rendering the garbage as a final answer (which deadlocks: the model
-        # waits for a tool response that never comes).
-        body = re.sub(r"</?think>", " ", body, flags=re.I)
-        matches = list(re.finditer(
-            r"(?:call\s*[:=]\s*)?([a-z_][a-z0-9_]*)\s*(?:\(|\[|\{)(.+?)(?:\)|\]|\})",
-            body,
-            re.I | re.S,
-        ))
-        for m in reversed(matches):
-            if m.group(1).lower() not in _TOOL_NAMES:
-                continue
-            inner = m.group(2)
-            args = None
-            m2 = re.search(r"\{.*\}", inner, re.S)
-            if m2:
-                try:
-                    args = json.loads(m2.group(0))
-                except json.JSONDecodeError:
-                    args = None
-            if not isinstance(args, dict):
-                args = _kv_args(inner)
-            if args:
-                return {"name": m.group(1), "args": args}
-        return None
-    try:
-        parsed = json.loads(body)
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(parsed, dict):
-        return None
-    if isinstance(parsed.get("function"), dict):
-        name = parsed["function"].get("name")
-        raw_args = parsed["function"].get("arguments")
-    else:
-        name = parsed.get("name")
-        raw_args = parsed.get("arguments")
-    if name not in _TOOL_NAMES:
-        return None
-    return {"name": name, "args": raw_args}
-
-
-def tool_result_text(result):
-    out = result["output"]
-    if len(out) > MAX_RESULT_CHARS:
-        out = out[:4000] + "\n...[output truncated]...\n" + out[-8000:]
-    if result["timed_out"]:
-        status = "killed: 30s timeout"
-    elif result["capped"]:
-        status = f"exit {result['exit']} — output truncated, process killed"
-    else:
-        status = f"exit {result['exit']}"
-    if result.get("sandbox") == "unavailable":
-        reason = result.get("sandbox_reason")
-        status += " — sandbox: unavailable, ran unsandboxed"
-        if reason:
-            status += f" ({reason})"
-    if not out.strip():
-        return f"[no output — {status}]"
-    return f"{out}\n[{status}]"
+    """Main-module entry point — the implementation lives in agent_loop."""
+    return agent_loop.detect_content_tool_call(text, _TOOL_NAMES)
 
 
 class ChatRequest(BaseModel):
@@ -1085,6 +864,10 @@ class SettingsUpdate(BaseModel):
     launch_flags_ollama: str | None = None
     launch_flags_llamacpp: str | None = None
     launch_flags_lmstudio: str | None = None
+    subagent_model: str | None = None
+    subagent_think: str | None = None
+    subagent_base_url: str | None = None
+    subagent_profiles: list | None = None
     cap_overrides: dict | None = None
     workspace_root: str | None = None
     active_project: str | None = None
@@ -1159,9 +942,6 @@ IMAGE_EXT_MIME = {
 }
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 MAX_DOCUMENT_BYTES = 50 * 1024 * 1024
-# Documents whose extracted text is at or below this are inlined into the
-# message; longer ones are stored and fetched on demand via read_document.
-INLINE_DOC_CHARS = 8000
 
 
 @app.get("/api/model/caps")
@@ -2122,6 +1902,10 @@ async def get_settings():
         "launch_flags_ollama": launch_profiles.engine_flags("ollama"),
         "launch_flags_llamacpp": launch_profiles.engine_flags("llamacpp"),
         "launch_flags_lmstudio": launch_profiles.engine_flags("lmstudio"),
+        "subagent_model": store.get_setting("subagent_model") or "",
+        "subagent_think": store.get_setting("subagent_think") or "",
+        "subagent_base_url": store.get_setting("subagent_base_url") or "",
+        "subagent_profiles": agent_loop.load_subagent_profiles(),
         "workspace_root": str(workspace.root()),
         "active_project": workspace.active_project(),
         "websearch_api": store.get_setting("websearch_api") or "searxng",
@@ -2168,6 +1952,10 @@ async def update_settings(body: SettingsUpdate):
         and body.launch_flags_ollama is None
         and body.launch_flags_llamacpp is None
         and body.launch_flags_lmstudio is None
+        and body.subagent_model is None
+        and body.subagent_think is None
+        and body.subagent_base_url is None
+        and body.subagent_profiles is None
         and body.cap_overrides is None
         and body.workspace_root is None
         and body.active_project is None
@@ -2295,6 +2083,26 @@ async def update_settings(body: SettingsUpdate):
         val = getattr(body, f"launch_flags_{eng}")
         if val is not None:
             launch_profiles.set_engine_flags(eng, val)
+    if body.subagent_model is not None:
+        store.set_setting("subagent_model", body.subagent_model.strip()[:200])
+    if body.subagent_think is not None:
+        try:
+            v = store.normalize_think(body.subagent_think)
+        except ValueError as exc:
+            raise HTTPException(422, f"subagent_think: {exc}")
+        store.set_setting("subagent_think", v or "")
+    if body.subagent_base_url is not None:
+        v = body.subagent_base_url.strip()
+        if v and not v.lower().startswith(("http://", "https://")):
+            raise HTTPException(422, "subagent_base_url must be an http(s) URL")
+        store.set_setting("subagent_base_url", v[:500])
+    if body.subagent_profiles is not None:
+        # named sub-agent profiles: [{label, model, base_url, think, description}]
+        try:
+            clean = agent_loop.clean_subagent_profiles(body.subagent_profiles)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc))
+        store.set_setting("subagent_profiles", json.dumps(clean))
     if body.websearch_api is not None:
         api = body.websearch_api.strip().lower()
         if api not in ("searxng", "brave", "duckduckgo"):
@@ -2644,6 +2452,10 @@ async def chat(body: ChatRequest):
             # Extensions → Built-ins: the mode's tier minus the user's
             # disabled_tools (empty setting = every tool armed, as before).
             tools = tool_registry.armed_tools(body.code_mode, TOOLS, EVERYWHERE_TOOLS) or None
+            # Phase D: the orchestrator reads the configured sub-agent profiles
+            # from the call_subagent tool description (a copy — TOOLS is static).
+            if tools:
+                tools = agent_loop.inject_subagent_profiles(tools)
     # The armed names drive BOTH prompt guidance blocks and the tier gate.
     armed = {t["function"]["name"] for t in (tools or [])}
     think = body.think if body.think is not None else conversation.get("think")
@@ -2691,6 +2503,8 @@ async def chat(body: ChatRequest):
                 parts.append(f"{' + '.join(web)} for live web lookups (news, scores, prices, docs pages, anything past your training data)")
             if "get_datetime" in armed:
                 parts.append("get_datetime for the current OS date/time")
+            if "call_subagent" in armed:
+                parts.append("call_subagent to delegate a focused sub-task to a fresh sub-agent (clean context; returns its answer + a compact trace)")
             if parts:
                 guidance = f"[tools: {'; '.join(parts)}. "
                 if compute:
@@ -2868,6 +2682,24 @@ async def chat(body: ChatRequest):
         if have:
             joined_have = have[0] if len(have) == 1 else ", ".join(have[:-1]) + " and " + have[-1]
             opening = f"You have {joined_have}. "
+        subagent_note = ""
+        if "call_subagent" in armed:
+            subagent_note = (
+                "For a self-contained sub-task (inspect files and report, research a question, "
+                "run a calculation, or a bounded set of edits with mode='build'), you can "
+                "delegate it with call_subagent: the sub-agent gets a fresh context, a small "
+                "tool set and a short budget, and returns only its final answer plus a compact "
+                "trace — its transcript never enters this chat. Give it a complete, "
+                "self-contained task."
+            )
+            profiles_text = agent_loop.subagent_profiles_text()
+            if profiles_text:
+                subagent_note += (
+                    " Named sub-agent profiles are configured — pass profile='<label>' to "
+                    "call_subagent to route a task to the matching profile (pick the profile "
+                    "whose label/description fits the task; otherwise omit profile).\n"
+                    + profiles_text
+                )
         directive_parts = [
             opening,
             file_first,
@@ -2877,6 +2709,7 @@ async def chat(body: ChatRequest):
             ws_rules,
             resource_rules,
             listing_note,
+            subagent_note,
             CONTEXT_NOTE_RULE,
         ]
         directive = " ".join(p for p in directive_parts if p)
@@ -2977,309 +2810,25 @@ async def chat(body: ChatRequest):
     async def generator():
         yield json.dumps({"user_id": user_row["id"]}) + "\n"
         working = list(history)
-        nudge_used = False  # one empty-after-thinking continuation per turn
-
-        for round_idx in range(MAX_TOOL_ROUNDS + 2):
-            with_tools = round_idx < MAX_TOOL_ROUNDS
-            if round_idx == MAX_TOOL_ROUNDS and tools:
-                working.append({"role": "user", "content": (
-                    "[system note — not from the user: tool budget used up, no more tool calls. "
-                    "Answer the user's question NOW in plain words, using only what the tool "
-                    "results above already contain. If they were insufficient, say so and give "
-                    "your best answer. No more thinking, no tool calls.]"
-                )})
-            text = ""
-            stats = None
-            pending_calls = []
-            saved = False
-            saved_id = None
-            consumed = False
-
-            def save():
-                nonlocal saved, saved_id
-                if saved or (not text.strip() and not pending_calls):
-                    return
-                saved_id = store.add_message(
-                    body.conversation_id,
-                    "assistant",
-                    "" if consumed else text.strip(),
-                    stats,
-                    tool_calls=[finalize_tool_call(tc) for tc in pending_calls] if pending_calls else None,
-                )["id"]
-                saved = True
-
-            try:
-                async for chunk in engine.stream_chat(
-                    model,
-                    working,
-                    sys_prompt,
-                    conversation["temperature"],
-                    conversation["context_length"],
-                    tools=tools if with_tools else None,
-                    think=think,
-                ):
-                    if "error" in chunk:
-                        save()
-                        yield json.dumps(chunk) + "\n"
-                        return
-                    if "tool_calls" in chunk:
-                        accumulate_tool_calls(pending_calls, chunk["tool_calls"])
-                        continue
-                    if "stats" in chunk:
-                        stats = chunk["stats"]
-                    if "done" in chunk:
-                        continue
-                    if "delta" in chunk:
-                        text += chunk["delta"]
-                    yield json.dumps(chunk) + "\n"
-                if with_tools and tools and not pending_calls:
-                    detected = detect_content_tool_call(text)
-                    if detected:
-                        pending_calls.append(detected)
-                        consumed = True
-            finally:
-                save()
-
-            if not pending_calls:
-                # a round that produced THINKING but no answer and no tool
-                # calls (small models burn the whole turn reasoning, then
-                # stop — the user sees "thinking …" and nothing else): nudge
-                # ONCE and let the loop run again. The assistant turn was
-                # already saved, so the nudge message just continues it.
-                answer_text = re.sub(r"<think>.*?(?:</think>|$)", "", text, flags=re.S).strip()
-                if not answer_text and nudge_used is False and round_idx <= MAX_TOOL_ROUNDS:
-                    nudge_used = True
-                    working.append({"role": "assistant", "content": text.strip()})
-                    working.append({"role": "user", "content": (
-                        "[system note — not from the user: your previous reply ended after "
-                        "the thinking block with NO answer. Reply to the user's last message "
-                        "now, in plain words, no more thinking]"
-                    )})
-                    continue
-                eval_count = stats["eval_count"] if stats else 0
-                yield json.dumps({"done": True, "eval_count": eval_count, "assistant_id": saved_id}) + "\n"
-                return
-
-            finalized = [finalize_tool_call(tc) for tc in pending_calls]
-            working.append({"role": "assistant", "content": "" if consumed else text.strip(), "tool_calls": finalized})
-            for call in finalized:
-                name = call["function"]["name"]
-                arguments = call["function"]["arguments"]
-                if not isinstance(arguments, dict):
-                    arguments = {}
-                code = str(arguments.get("code") or "") if name == "run_python" else ""
-                script = str(arguments.get("script") or arguments.get("code") or "") if name == "run_shell" else ""
-                ws_path = str(arguments.get("path") or "")
-                # Defaults first: no dispatch branch may leave these unbound
-                # (a missing assignment used to raise UnboundLocalError after
-                # tool_start and silently kill the stream), and a later tool
-                # call must never reuse the previous call's result text.
-                result = None
-                result_text = f"[internal error: tool '{name}' produced no result — tell the user and continue]"
-                yield json.dumps({"tool_start": {"name": name}}) + "\n"
-                # TIER GATE first: a leaky/rogue model calling a tool the mode
-                # did not arm gets a refusal, not execution (casual = read/
-                # compute; ws_* + builders are build-mode only).
-                armed = {t["function"]["name"] for t in (tools or [])}
-                if name not in armed:
-                    result = None
-                    if name in _TOOL_NAMES and name in tool_registry.disabled_set():
-                        # disabled by the user in Extensions → Built-ins: refuse
-                        # it the same way the tier gate refuses a build-only
-                        # tool in casual — the model never executes it.
-                        result_text = (
-                            f"[{name} is disabled (Extensions → Built-ins). Tell the user in one "
-                            "short line to re-enable it there if they need it]"
-                        )
-                    else:
-                        result_text = (
-                            f"[{name} is not available in this mode (casual = read/compute only). "
-                            "If the task needs workspace files or saved artifacts, tell the user "
-                            "in one short line to switch to build mode]"
-                        )
-                elif name == "run_python":
-                    try:
-                        result = await runner.run_python(
-                            code,
-                            sandboxed=store.get_setting("sandbox_tools") != "0",
-                            cwd=str(workspace.project_dir()),
-                            backend=store.get_setting("sandbox_backend") or "auto",
-                        )
-                        result_text = tool_result_text(result)
-                    except Exception as exc:
-                        result = None
-                        result_text = f"[execution error: {exc}]"
-                elif name == "run_shell":
-                    try:
-                        result = await runner.run_shell(
-                            script,
-                            sandboxed=store.get_setting("sandbox_tools") != "0",
-                            cwd=str(workspace.project_dir()),
-                            backend=store.get_setting("sandbox_backend") or "auto",
-                        )
-                        result_text = tool_result_text(result)
-                    except Exception as exc:
-                        result = None
-                        result_text = f"[execution error: {exc}]"
-                elif name == "web_search":
-                    try:
-                        query = str(arguments.get("query") or "").strip()
-                        res = await websearch.search(query)
-                        if res.get("ok"):
-                            lines = [f"{i}. {r['title']}\n   {r['url']}" + (f"\n   {r['snippet']}" if r["snippet"] else "")
-                                     for i, r in enumerate(res["results"], 1)]
-                            result_text = (f"[web_search ({res['backend']}): {len(res['results'])} results for {query!r}]\n"
-                                           + "\n".join(lines) if lines else f"[web_search ({res['backend']}): no results for {query!r} — try different words]")
-                        else:
-                            result_text = f"[web_search failed: {res.get('error')}]"
-                    except Exception as exc:
-                        result_text = f"[web_search error: {exc}]"
-                elif name == "fetch_url":
-                    try:
-                        res = await websearch.fetch_page(str(arguments.get("url") or ""))
-                        if res.get("ok"):
-                            result_text = (f"[fetch_url: {res.get('title') or res['url']}]\n{res['text']}"
-                                           + ("\n[truncated]" if len(res["text"]) >= 20000 else ""))
-                        else:
-                            result_text = f"[fetch_url failed: {res.get('error')}]"
-                    except Exception as exc:
-                        result_text = f"[fetch_url error: {exc}]"
-                elif name == "get_datetime":
-                    import datetime as _dt
-                    now = _dt.datetime.now().astimezone()  # the OS clock, tz-aware
-                    result_text = (
-                        f"[OS clock] {now.strftime('%A, %d %B %Y %H:%M:%S')} "
-                        f"{now.strftime('%z')} ({now.tzinfo})\n"
-                        f"ISO: {now.isoformat()}\nepoch: {int(now.timestamp())}"
-                    )
-                elif name in ("ws_ls", "ws_read", "ws_write", "ws_edit", "ws_mkdir", "ws_cd"):
-                    try:
-                        if name == "ws_ls":
-                            ws_res = workspace.ls(ws_path)
-                        elif name == "ws_read":
-                            ws_res = workspace.read(ws_path)
-                        elif name == "ws_write":
-                            ws_res = workspace.write(ws_path, arguments.get("content") or "")
-                        elif name == "ws_edit":
-                            ws_res = workspace.edit(ws_path, arguments.get("find") or "", arguments.get("replacement") or "")
-                        elif name == "ws_cd":
-                            # mkdir-if-missing + switch, atomically: starting a
-                            # new project is always "new folder, then enter it".
-                            target = str(arguments.get("project") or arguments.get("path") or "").strip()
-                            if not target:
-                                ws_res = {"ok": False, "error": "name the project folder to cd into"}
-                            else:
-                                made = workspace.mkdir(target)
-                                if not made.get("ok"):
-                                    ws_res = made
-                                else:
-                                    shown = workspace.set_active_project(target)
-                                    ws_res = {"ok": True, "path": shown, "created": not made.get("exists", True)}
-                            result = {"exit": 0 if ws_res.get("ok") else 1, "ws": ws_res}
-                            result_text = (
-                                f"[project: {ws_res['path']}"
-                                + (" — created]" if ws_res.get("created") else "]")
-                                if ws_res.get("ok")
-                                else f"[denied/error: {ws_res.get('error')}]"
-                            )
-                        else:
-                            ws_res = workspace.mkdir(ws_path)
-                        if name != "ws_cd":
-                            result = {"exit": 0 if ws_res.get("ok") else 1, "ws": ws_res}
-                            result_text = format_ws_result(ws_res)
-                        if name in ("ws_cd", "ws_mkdir"):
-                            # refresh the header/auto-context project info
-                            ws_path = ""
-                    except Exception as exc:
-                        result = None
-                        result_text = f"[workspace error: {exc}]"
-                elif name == "build_pptx":
-                    args = dict(arguments)
-                    if "slides" not in args and args.get("code"):
-                        # finalize_tool_call parks unparseable-JSON args under
-                        # "code" (its run_python fallback) — recover the real
-                        # outline from that string before giving up.
-                        try:
-                            recovered = json.loads(str(args["code"]))
-                            if isinstance(recovered, dict):
-                                args = recovered
-                        except (json.JSONDecodeError, TypeError):
-                            pass
-                    try:
-                        res = pptx_builder.build_deck(args, workspace.project_dir())
-                        result = {"exit": 0, "ws": res}
-                        result_text = format_pptx_result(res)
-                        # The preview player is plain html — reuse the artifact
-                        # pane bridge by reporting it as the event path.
-                        ws_path = res["preview"]
-                    except pptx_builder.OutlineError as exc:
-                        result = {"exit": 1, "ws": {"ok": False, "error": str(exc)}}
-                        result_text = f"[pptx outline rejected: {exc}]"
-                    except Exception as exc:
-                        result = None
-                        result_text = f"[pptx error: {exc}]"
-                elif name in ("build_xlsx", "build_docx", "build_pdf"):
-                    args = dict(arguments)
-                    body_keys = ("sheets", "blocks", "rows") if name == "build_xlsx" else ("blocks",)
-                    if not any(k in args for k in body_keys) and args.get("code"):
-                        # finalize_tool_call parks unparseable-JSON args under
-                        # "code" (its run_python fallback) — recover first.
-                        try:
-                            recovered = json.loads(str(args["code"]))
-                            if isinstance(recovered, dict):
-                                args = recovered
-                        except (json.JSONDecodeError, TypeError):
-                            pass
-                    try:
-                        if name == "build_xlsx":
-                            res = doc_builders.build_xlsx(args, workspace.project_dir())
-                        elif name == "build_docx":
-                            res = doc_builders.build_docx(args, workspace.project_dir())
-                        else:
-                            res = doc_builders.build_pdf(args, workspace.project_dir())
-                        result = {"exit": 0, "ws": res}
-                        result_text = format_doc_result(res, name.replace("build_", ""))
-                        ws_path = res["preview"]
-                    except doc_builders.OutlineError as exc:
-                        result = {"exit": 1, "ws": {"ok": False, "error": str(exc)}}
-                        result_text = f"[{name} outline rejected: {exc}]"
-                    except Exception as exc:
-                        result = None
-                        result_text = f"[{name} error: {exc}]"
-                elif name == "read_document":
-                    result = None
-                    result_text = read_document_slice(body.conversation_id, arguments)
-                elif name == "request_resources":
-                    result = None
-                    try:
-                        items = clean_resource_items(arguments.get("items"))
-                    except ValueError as exc:
-                        # Teaching error: the model fixes its own arguments.
-                        result = {"exit": 1}
-                        result_text = f"[request_resources rejected: {exc} — fix the arguments and call it again]"
-                    else:
-                        store.create_resource_request(body.conversation_id, items)
-                        result = {"exit": 0}
-                        result_text = format_resource_request(items)
-                else:
-                    result = None
-                    result_text = f"Unknown tool: {name}. Available: {', '.join(sorted(armed)) or '(none)'}."
-                row = store.add_message(body.conversation_id, "tool", result_text)
-                working.append({"role": "tool", "content": result_text})
-                yield json.dumps(
-                    {
-                        "tool": {
-                            "name": name,
-                            "code": code,
-                            "path": ws_path if (name.startswith("ws_") or name.startswith("build_")) else "",
-                            "output": result_text,
-                            "id": row["id"],
-                            "exit": result["exit"] if result else None,
-                            "sandbox": (result or {}).get("sandbox") if name in ("run_python", "run_shell") else None,
-                            "replaces_text": consumed,
-                        }
-                    }
-                ) + "\n"
+        ctx = agent_loop.ToolContext(
+            conversation_id=body.conversation_id,
+            model=model,
+            engine=engine,
+            sys_prompt=sys_prompt,
+            temperature=conversation["temperature"],
+            context_length=conversation["context_length"],
+            think=think,
+            tools=tools,
+            armed=armed,
+            tool_names=_TOOL_NAMES,
+            code_mode=bool(body.code_mode),
+        )
+        loop = agent_loop.run_tool_loop(ctx, working)
+        try:
+            async for event in loop:
+                yield json.dumps(event) + "\n"
+        finally:
+            await loop.aclose()
 
     return StreamingResponse(generator(), media_type="application/x-ndjson")
 

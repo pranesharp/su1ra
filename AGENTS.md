@@ -11,6 +11,28 @@ report/report/session-log.md; multi-engine sections added 2026-12-19.)
 
 - `backend/main.py` — all routes: chat streaming (NDJSON), strict code-mode tool
   gating, IDE `/api/run`, settings GET/PATCH, engine endpoints, ollama setup/start
+- `backend/agent_loop.py` — tool dispatch + tool round loop, extracted from the
+  /api/chat handler (sub-agent design Phase A, 2026-12-28; pure refactor, parent
+  NDJSON/DB output byte-identical) + the `call_subagent` nested loop (Phase B,
+  2026-12-28). `ToolContext` (conversation_id, model, engine, sys_prompt,
+  temperature, context_length, think, tools, armed, tool_names, code_mode, plus
+  Phase B: persist=True, max_rounds=MAX_TOOL_ROUNDS, depth=0),
+  `execute_tool(name, arguments, ctx) -> ToolOutcome(result, result_text,
+  ws_path, code)` = tier gate + the if/elif dispatch chain (no events, no DB
+  writes), `run_tool_loop(ctx, working)` = async generator of the same event
+  dicts the handler used to json.dumps (stream chunks, tool_start, tool, done)
+  and owns the round cap, budget note, nudge, content-call heal and the
+  assistant/tool DB writes (skipped when ctx.persist is False — the sub-agent
+  transcript never enters the conversation DB). main.py's generator is `async
+  for ev in run_tool_loop(...): yield json.dumps(ev) + "\n"` with `finally:
+  await loop.aclose()` (disconnect still saves the partial assistant turn).
+  Helpers moved here: format_ws/pptx/doc_result, read_document_slice,
+  clean_resource_items, format_resource_request, accumulate/finalize_tool_call,
+  detect_content_tool_call(text, tool_names), tool_result_text + the constants
+  MAX_TOOL_ROUNDS/MAX_RESULT_CHARS/INLINE_DOC_CHARS/RAW_FETCH_CHARS/
+  SUMMARIZE_INPUT_CHARS; main re-exports them (main.detect_content_tool_call is
+  a wrapper over agent_loop with `_TOOL_NAMES`). Harnesses:
+  `repro-agent-loop.py`, `repro-subagent.py`.
 - `backend/ollama.py` — Ollama client; capability detection via /api/show;
   `friendly_load_error`; Job Object kill-on-close for spawned servers (Windows);
   child-reap by parent PID; posix killpg path
@@ -200,6 +222,78 @@ report/report/session-log.md; multi-engine sections added 2026-12-19.)
   CONTINUES at [doc N+1] (per-message restart used to collide with read_document's
   conversation-wide numbering). `get_attachments_for_conversation` orders linked rows
   (idx>0) first, pending (idx=0) last, so read_document's doc N == the labeled [doc N].
+- **call_subagent (Phase B, 2026-12-28 — 18th tool, everywhere tier):** delegate a
+  focused self-contained sub-task to a fresh sub-agent. `run_subagent(arguments,
+  ctx, result_box)` (agent_loop.py) is an async generator that drives a NESTED
+  `run_tool_loop` on a fresh `working` list (`[{"role":"user","content":"Task:
+  ..."}]` — it never sees the parent chat), a resolved sub-agent model
+  (Phase C: per-call `model` arg > `subagent_model` setting > parent model),
+  a resolved engine (`subagent_base_url` set → `engine_registry.get_engine(
+  provider="openai_compat", base_url=..., api_key=compat_api_key)`; empty →
+  parent's engine), a short focused system prompt (+ Workspace ROOT/PROJECT
+  when ws tools are in the subset), think resolved per-call `think` arg >
+  `subagent_think` setting > false (canonicalized via store.normalize_think →
+  ollama.normalize_think_param), `persist=False` (no assistant/tool rows —
+  only the parent's single tool row), `max_rounds` default 3 / hard cap 5,
+  `timeout_s` default 120 / cap 300 (asyncio.wait_for-style deadline over a
+  queue fed by a driver task; timeout cancels the nested loop). Tool subset =
+  parent `armed` ∩ mode set − `{call_subagent, ws_cd, request_resources}` −
+  `disabled_tools`: `mode:"read"` (default) = ws_ls/ws_read/read_document/
+  web_search/fetch_url/run_python/run_shell/get_datetime; `mode:"build"` (only
+  when the parent is in build mode, else refused) adds ws_write/ws_edit/
+  ws_mkdir/build_*. ws_cd is excluded (mutates the global active_project),
+  request_resources is excluded (parks the turn for the user), call_subagent is
+  excluded (recursion impossible by construction + a depth>=1 guard). Workspace
+  boundary / sandbox / no-delete hold because it reuses `execute_tool`.
+  Result text (the parent's tool row): `[subagent · <resolved model> · N rounds · M tool
+  calls]` + optional `[timed out after Ns ...]` / `[subagent error: ...]` + final
+  answer + `[trace: ws_ls(".") ok; ws_read("a.py") 4.2kb; run_python exit 0]`,
+  capped at 8000 chars (answer trimmed first; trace cap 1200). Rounds are
+  counted by a `_CountingEngine` proxy (one stream_chat call = one round).
+  NDJSON events (parent loop drives the generator so they stream live):
+  `subagent_start {id, model, profile, task}`, `subagent_tool {id, name, summary}`,
+  `subagent_done {id, rounds, tool_calls, status}`; the sub-agent's own stream
+  chunks are consumed inside `run_subagent` and NEVER leak into the parent
+  stream. api.js ignores the subagent_* keys (no crash); ChatView renders the
+  tool row as a collapsible `SubagentBlock` card (header · answer · trace).
+  Cancel: closing the parent generator cancels the driver task and the nested
+  loop; nothing is saved for the sub-agent. Phase C settings (SettingsUpdate +
+  GET/PATCH /api/settings + App.jsx state/saveSettings + SettingsModal
+  "Sub-agents" section): `subagent_model` (empty = parent; stripped, 200-char
+  cap), `subagent_think` (canonical off/low/medium/high/on via
+  store.normalize_think, empty = off), `subagent_base_url` (http(s) URL or
+  empty; reuses `compat_api_key`). Resolution helpers in agent_loop.py:
+  resolve_subagent_model / resolve_subagent_think / resolve_subagent_engine.
+  **Phase D — sub-agent profiles (2026-12-28):** setting `subagent_profiles` =
+  JSON list of `{label, model, base_url, think, description}` (max 20; label
+  required, stripped, 40-char cap, unique case-insensitive; model 200 cap;
+  base_url http(s) or empty; think canonical via store.normalize_think or
+  empty; description 200 cap). Validated by `agent_loop.clean_subagent_profiles`
+  (PATCH 422 on violation), read by `load_subagent_profiles()` (junk degrades
+  to []). `call_subagent` gains an optional `profile` arg (label,
+  case-insensitive); resolution order: per-call `profile` > per-call `model` >
+  profile model > `subagent_model` setting > parent model; think: per-call
+  `think` > profile think > `subagent_think` setting > false; engine: profile
+  `base_url` > `subagent_base_url` setting > parent engine (non-empty base_url
+  → OpenAICompat via engine_registry.get_engine, reuses compat_api_key).
+  Unknown profile label → rejected tool result listing available labels.
+  Orchestrator visibility: `subagent_profiles_text()` renders one line per
+  profile (label — description · model · server · think);
+  `inject_subagent_profiles(tools)` returns a COPY of the request's tool list
+  with that text appended to the call_subagent description (TOOLS itself is
+  never mutated), and the build directive's subagent_note carries the same
+  listing. Result header shows the profile: `[subagent · Cyber · <model> · N
+  rounds · M tool calls]`; `subagent_start` carries `profile`. SettingsModal
+  "Sub-agent profiles" section below the sub-agent chooser: `[ + add sub-agent
+  profile ]` button adds a row (label, description, server select = parent /
+  Ollama / launch profile / custom URL, model input + installed-model picker,
+  ThinkLadder, `[ remove ]`); text debounced, selects/think/add/remove
+  commitNow. App.jsx `subagent.profiles` state + `subagentProfiles` saveSettings
+  payload. Harness: `repro-subagent.py` Phase D checks.
+  Multiple call_subagent calls in one round still run SEQUENTIALLY — the
+  distinct-engine asyncio.gather/Semaphore(2) concurrency is NOT implemented.
+  NOT yet: distinct-engine parallel sub-agents, streaming sub-agent card,
+  background tasks.
 - 6 workspace tools registered (ws_ls/ws_read/ws_write/ws_edit/ws_mkdir/ws_cd);
   `run_python` cwd = active project dir.
 - **Project rule (2026-10-13):** the model starts every new project in a NEW
@@ -695,8 +789,9 @@ wipes everything) · /clear (current chat messages only, chat + settings kept) �
   term}.py, repro-casual-tools.py, repro-engine-install.py, repro-llamacpp-aux.py,
   repro-context-note.py, repro-update-check.py, repro-think-levels.py,
   repro-chat-naming.py, repro-resource-cart.py, repro-split-thinking.mjs,
-  repro-tool-loop.py, repro-mode-prompts.py, repro-engine-switches.py,
-  repro-editor*.py, repro-gguf-browser.py, repro-extensions-builtins.py.
+  repro-tool-loop.py, repro-agent-loop.py, repro-mode-prompts.py,
+  repro-engine-switches.py, repro-editor*.py, repro-gguf-browser.py,
+  repro-extensions-builtins.py.
   Pre-existing failures (2026-12-28, unchanged by Phase 0): repro-engines-launch.py
   (1, stale reclaim, Windows `_cmdline` stub); repro-mode-prompts.py (4 — casual
   now always carries CONTEXT_NOTE_RULE, harness asserts exact equality);
@@ -705,6 +800,14 @@ wipes everything) · /clear (current chat messages only, chat + settings kept) �
   `max_tokens` kwarg). Pruned 2026-12-20: repro-build-cache.py
   (Windows harness setup failures), repro-websearch-datetime.py (stale), and
   the duplicate report/AGENTS.md.
+- **CRLF gotcha (2026-12-28):** `core.autocrlf=true` on this Windows box, so
+  working-tree text files are CRLF while HEAD is LF. `repro-split-thinking.mjs`
+  reads `frontend/src/components/ChatView.jsx` raw from the working tree and
+  matches `\n}\n`, so a CRLF copy fails with `could not find end of
+  splitThinking` (19/19 pass after stripping CR). Fix: `sed -i 's/\r$//'
+  frontend/src/components/ChatView.jsx` (or equivalent) and re-run; a future
+  `git checkout`/`git reset` on that file reintroduces CRLF. `.gitattributes`
+  has no `eol` rules (only `yarn.lock linguist-generated=true`).
 - **Open / unverified:** live Settings UI render of engram/mmproj/mtp/context
   labels not click-verified; launching a real llama-server with aux/engram flags
   not tested end-to-end (Qwen4 GGUF download pending); new installer not uploaded

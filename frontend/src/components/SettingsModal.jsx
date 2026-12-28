@@ -165,7 +165,7 @@ function ModelSelect({ label, value, onChange, models }) {
   )
 }
 
-export default function SettingsModal({ status, conversation, accent, sandboxTools, sandboxBackend, model, models, loadout, view, onViewChange, bgBrightness, bgContrast, engine, engineVulkan, engineIgpu, provider, compatBaseUrl, compatApiKeySet, compatMaxTokens, launchProfiles, llamacppAux, launchFlags, onLaunched, workspace, defaultSystemPrompt, defaultSystemPromptCasual, mode, onSave, onClose, onOpenModels, onOpenExtensions, onServerChanged, onLaunchServer, websearchApi, websearchSearxngUrl, websearchBraveKeySet }) {
+export default function SettingsModal({ status, conversation, accent, sandboxTools, sandboxBackend, model, models, loadout, view, onViewChange, bgBrightness, bgContrast, engine, engineVulkan, engineIgpu, provider, compatBaseUrl, compatApiKeySet, compatMaxTokens, launchProfiles, llamacppAux, launchFlags, subagentModel, subagentThink, subagentBaseUrl, subagentProfiles, onLaunched, workspace, defaultSystemPrompt, defaultSystemPromptCasual, mode, onSave, onClose, onOpenModels, onOpenExtensions, onServerChanged, onLaunchServer, websearchApi, websearchSearxngUrl, websearchBraveKeySet }) {
   const [ollamaUrl, setOllamaUrl] = useState(status?.url || 'http://localhost:11434')
   // which SERVER su1ra talks to (ollama native | any OpenAI-compatible /v1).
   // NOT the `engine` prop below — that stays the ollama DEVICE selector.
@@ -193,6 +193,50 @@ export default function SettingsModal({ status, conversation, accent, sandboxToo
   const [codeCtxText, setCodeCtxText] = useState(loadout?.codeCtx ? String(loadout.codeCtx) : '')
   const [casualThink, setCasualThink] = useState(loadout?.casualThink || 'off')
   const [codeThink, setCodeThink] = useState(loadout?.codeThink || 'medium')
+  const [subModel, setSubModel] = useState(subagentModel || '')
+  const [subThink, setSubThink] = useState(subagentThink || 'off')
+  const [subBaseUrl, setSubBaseUrl] = useState(subagentBaseUrl || '')
+  const [subProfiles, setSubProfiles] = useState(Array.isArray(subagentProfiles) ? subagentProfiles : [])
+
+  // the backend requires a label on every profile — a freshly added row is an
+  // incomplete draft until the user types one, so never PATCH it (422).
+  function validSubProfiles(list) {
+    return (list || []).filter((p) => (p.label || '').trim())
+  }
+  function updateSubProfile(idx, patch, immediate = false) {
+    const next = subProfiles.map((p, i) => (i === idx ? { ...p, ...patch } : p))
+    setSubProfiles(next)
+    if (immediate) commitNow({ subagentProfiles: validSubProfiles(next) })
+  }
+  function addSubProfile() {
+    const next = [...subProfiles, { label: '', model: '', base_url: '', think: '', description: '' }]
+    setSubProfiles(next)
+    commitNow({ subagentProfiles: validSubProfiles(next) })
+  }
+  function removeSubProfile(idx) {
+    const next = subProfiles.filter((_, i) => i !== idx)
+    setSubProfiles(next)
+    commitNow({ subagentProfiles: validSubProfiles(next) })
+  }
+  function profileServerValue(p) {
+    const u = (p.base_url || '').trim()
+    if (!u) return 'parent'
+    if (u === (ollamaUrl || '').trim()) return 'ollama'
+    const lp = (profiles || []).find((x) => (x.url || '').trim() === u)
+    if (lp) return `launch:${lp.name}`
+    return 'custom'
+  }
+  function setProfileServer(idx, val) {
+    if (val === 'parent') updateSubProfile(idx, { base_url: '' }, true)
+    else if (val === 'ollama') updateSubProfile(idx, { base_url: (ollamaUrl || 'http://127.0.0.1:11434').trim() }, true)
+    else if (val.startsWith('launch:')) {
+      const lp = (profiles || []).find((x) => x.name === val.slice(7))
+      updateSubProfile(idx, { base_url: (lp?.url || '').trim() }, true)
+    } else {
+      const cur = (subProfiles[idx]?.base_url || '').trim()
+      updateSubProfile(idx, { base_url: cur && cur !== (ollamaUrl || '').trim() ? cur : 'http://127.0.0.1:8080/v1' }, true)
+    }
+  }
   const [bgB, setBgB] = useState(bgBrightness ?? DEFAULT_BRIGHTNESS)
   const [bgC, setBgC] = useState(bgContrast ?? DEFAULT_CONTRAST)
   const [engineSel, setEngineSel] = useState(['auto', 'cpu', 'gpu'].includes(engine) ? engine : 'auto')
@@ -487,6 +531,10 @@ export default function SettingsModal({ status, conversation, accent, sandboxToo
           compatBaseUrl: compatUrl.trim(),
           ...(compatKey.trim() ? { compatApiKey: compatKey.trim() } : {}),
           compatMaxTokens: parseInt(compatMax, 10) || 0,
+          subagentModel: subModel,
+          subagentThink: subThink,
+          subagentBaseUrl: subBaseUrl.trim(),
+          subagentProfiles: validSubProfiles(subProfiles),
         }
   }
   const buildRef = useRef(buildPayload)
@@ -524,7 +572,7 @@ export default function SettingsModal({ status, conversation, accent, sandboxToo
         .catch(() => setSaveState('error'))
     }, 500)
     return () => clearTimeout(t)
-  }, [ollamaUrl, systemPrompt, temperature, ctxText, selectedAccent, sandboxOn, backendSel, casualModel, codeModel, casualCtxText, codeCtxText, casualThink, codeThink, bgB, bgC, engineSel, vulkanOn, igpuOn, providerSel, compatUrl, compatKey, compatMax])
+  }, [ollamaUrl, systemPrompt, temperature, ctxText, selectedAccent, sandboxOn, backendSel, casualModel, codeModel, casualCtxText, codeCtxText, casualThink, codeThink, bgB, bgC, engineSel, vulkanOn, igpuOn, providerSel, compatUrl, compatKey, compatMax, subModel, subThink, subBaseUrl, subProfiles])
   // flush-on-unmount: fire-and-forget, no setState (we're unmounting)
   useEffect(
     () => () => {
@@ -718,6 +766,133 @@ export default function SettingsModal({ status, conversation, accent, sandboxToo
             <p className="prompt-note">// default med — low/high add effort guidance; level-aware models (gpt-oss, qwen3.8) budget natively · /think off to disable</p>
           </>
         )}
+        <div className="hub-launch">
+          <div className="hub-title">Sub-agents — call_subagent</div>
+          <div className="hub-sub">model the delegated sub-agent runs on · empty = same as the parent · a base URL sends it to a second OpenAI-compatible server</div>
+        </div>
+        <label>
+          <span>Sub-agent model (empty = same as the parent model)</span>
+          <input
+            type="text"
+            spellCheck={false}
+            value={subModel}
+            placeholder="e.g. qwen3.5:4b — empty = parent model"
+            onChange={(e) => setSubModel(e.target.value)}
+          />
+          {(models || []).length > 0 && (
+            <select
+              value={(models || []).some((m) => m.name === subModel) ? subModel : ''}
+              onChange={(e) => { const v = e.target.value; setSubModel(v); commitNow({ subagentModel: v }) }}
+              style={{ width: '100%' }}
+            >
+              <option value="">— same as parent (pick to override) —</option>
+              {(models || []).map((m) => (
+                <option key={m.name} value={m.name}>{m.name}</option>
+              ))}
+            </select>
+          )}
+        </label>
+        <label>
+          <span>Sub-agent thinking</span>
+          <ThinkLadder value={subThink} onPick={(v) => { setSubThink(v); commitNow({ subagentThink: v }) }} />
+        </label>
+        <label>
+          <span>Sub-agent base URL (empty = parent's engine · set = OpenAI-compatible /v1 server; reuses the compat API key)</span>
+          <input
+            type="text"
+            spellCheck={false}
+            value={subBaseUrl}
+            placeholder="http://127.0.0.1:8080/v1"
+            onChange={(e) => setSubBaseUrl(e.target.value)}
+          />
+        </label>
+        <p className="prompt-note">// resolution: per-call profile &gt; per-call model arg &gt; profile model &gt; sub-agent model setting &gt; parent model · think: per-call arg &gt; profile &gt; setting &gt; off</p>
+        <div className="hub-launch" style={{ marginTop: 10 }}>
+          <div className="hub-title">Sub-agent profiles — named alternatives the orchestrator can pick</div>
+          <div className="hub-sub">label each one (e.g. Cyber, 3D) — the orchestrator reads the label + description and passes profile=&lt;label&gt; to call_subagent · each profile can run on its own server + model</div>
+        </div>
+        {subProfiles.map((p, idx) => {
+          const srv = profileServerValue(p)
+          return (
+            <div key={idx} style={{ padding: 10, marginBottom: 8, display: 'flex', flexDirection: 'column', gap: 6, border: '1px solid var(--line, #333)', borderRadius: 4 }}>
+              <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                <input
+                  type="text"
+                  spellCheck={false}
+                  value={p.label || ''}
+                  placeholder="label — e.g. Cyber"
+                  maxLength={40}
+                  onChange={(e) => updateSubProfile(idx, { label: e.target.value })}
+                  style={{ flex: 1 }}
+                />
+                <button className="btn-ghost" onClick={() => removeSubProfile(idx)} title="remove this profile">[ remove ]</button>
+              </div>
+              <input
+                type="text"
+                spellCheck={false}
+                value={p.description || ''}
+                placeholder="description — when should the orchestrator use this profile? (e.g. security / CTF / pentest tasks)"
+                maxLength={200}
+                onChange={(e) => updateSubProfile(idx, { description: e.target.value })}
+              />
+              <label>
+                <span>Server</span>
+                <select value={srv} onChange={(e) => setProfileServer(idx, e.target.value)} style={{ width: '100%' }}>
+                  <option value="parent">parent engine (same server as the parent)</option>
+                  <option value="ollama">Ollama (current server: {(ollamaUrl || 'http://127.0.0.1:11434').trim()})</option>
+                  {(profiles || []).filter((lp) => (lp.url || '').trim()).map((lp) => (
+                    <option key={lp.name} value={`launch:${lp.name}`}>launch profile: {lp.name} ({lp.url})</option>
+                  ))}
+                  <option value="custom">custom OpenAI-compatible server (URL below)</option>
+                </select>
+              </label>
+              {srv === 'custom' && (
+                <input
+                  type="text"
+                  spellCheck={false}
+                  value={p.base_url || ''}
+                  placeholder="http://127.0.0.1:8080/v1"
+                  onChange={(e) => updateSubProfile(idx, { base_url: e.target.value })}
+                />
+              )}
+              <label>
+                <span>Model (empty = the sub-agent model setting / parent)</span>
+                <input
+                  type="text"
+                  spellCheck={false}
+                  value={p.model || ''}
+                  placeholder="e.g. qwen3.5:4b — empty = sub-agent default"
+                  onChange={(e) => updateSubProfile(idx, { model: e.target.value })}
+                />
+                {(models || []).length > 0 && srv !== 'custom' && (
+                  <select
+                    value={(models || []).some((m) => m.name === p.model) ? p.model : ''}
+                    onChange={(e) => updateSubProfile(idx, { model: e.target.value }, true)}
+                    style={{ width: '100%' }}
+                  >
+                    <option value="">— pick an installed model —</option>
+                    {(models || []).map((m) => (
+                      <option key={m.name} value={m.name}>{m.name}</option>
+                    ))}
+                  </select>
+                )}
+              </label>
+              <label>
+                <span>Thinking (profile override — off = no thinking for this profile)</span>
+                <ThinkLadder value={p.think || 'off'} onPick={(v) => updateSubProfile(idx, { think: v }, true)} />
+              </label>
+            </div>
+          )
+        })}
+        <button
+          className="btn-solid"
+          onClick={addSubProfile}
+          disabled={subProfiles.length >= 20}
+          title="add another named sub-agent profile"
+          style={{ width: '100%', marginBottom: 8 }}
+        >
+          [ + add sub-agent profile ]
+        </button>
         <label>
           <span>System prompt ({mode} mode{showingDefault ? ' default' : ' — this chat only'})</span>
           <textarea

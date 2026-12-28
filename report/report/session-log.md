@@ -2821,3 +2821,274 @@ Uncommitted working-tree changes (user asked to leave them uncommitted).
   note, auto-title, sysmon, /web pane, editor pane, update check) not added.
   Windows installer rebuilt 2026-12-28 with the Extensions manager (Phase 0) —
   see "Installer rebuilds".
+
+
+# Su1ra work session — 2026-12-28 (sub-agent design Phase A — agent_loop extraction)
+
+Uncommitted working-tree changes (user asked to leave them uncommitted; no
+`call_subagent` yet — that is Phase B).
+
+- **`backend/agent_loop.py` (new)** — the tool dispatch chain + tool round loop
+  extracted from the `/api/chat` handler, pure refactor (parent behavior
+  byte-identical). API:
+  - `ToolContext` dataclass: `conversation_id, model, engine, sys_prompt,
+    temperature, context_length, think, tools, armed, tool_names, code_mode`.
+    `tool_names` = all known tool names (the tier-gate disabled check + the
+    content-call heal); `armed` = the mode's tier minus disabled.
+  - `execute_tool(name, arguments, ctx) -> ToolOutcome(result, result_text,
+    ws_path, code)` — tier gate (mode refusal / disabled refusal) + the whole
+    if/elif dispatch chain (run_python, run_shell, web_search, fetch_url,
+    get_datetime, ws_ls/read/write/edit/mkdir/cd, build_pptx, build_xlsx/docx/
+    pdf, read_document, request_resources, unknown-tool fallback). No events,
+    no DB writes — the loop owns those.
+  - `run_tool_loop(ctx, working)` — async generator yielding the same event
+    dicts the handler used to json.dumps (stream chunks, `{"tool_start"}`,
+    `{"tool"}`, `{"done"}`); owns the round cap (`MAX_TOOL_ROUNDS`), the
+    "budget used up" note, the empty-after-thinking nudge, content-call heal,
+    `save()` (assistant row + `tool_calls`), tool rows, `working` mutation.
+  - Moved helpers/constants (re-exported by main): `format_ws_result`,
+    `format_pptx_result`, `format_doc_result`, `read_document_slice`,
+    `clean_resource_items`, `format_resource_request`, `accumulate_tool_calls`,
+    `finalize_tool_call`, `detect_content_tool_call(text, tool_names)`,
+    `tool_result_text`, `MAX_TOOL_ROUNDS`, `MAX_RESULT_CHARS`,
+    `INLINE_DOC_CHARS`, `RAW_FETCH_CHARS`, `SUMMARIZE_INPUT_CHARS`.
+- **`backend/main.py`** — the chat handler's `generator()` is now
+  `async for event in agent_loop.run_tool_loop(ctx, working): yield
+  json.dumps(event) + "\n"` with `finally: await loop.aclose()` (client
+  disconnect still runs the loop's `finally: save()` — verified). Kept
+  `main.detect_content_tool_call(text)` as a wrapper over
+  `agent_loop.detect_content_tool_call(text, _TOOL_NAMES)` (harness calls it).
+  Removed the moved helper definitions + the duplicate `INLINE_DOC_CHARS`
+  definition; `import websearch`/`pptx_builder` kept (harnesses touch
+  `main.websearch`).
+- **`report/report/repro-agent-loop.py` (new)** — 14 checks, ALL PASS:
+  `execute_tool` direct (ws_ls, read_document, tier gate, disabled refusal,
+  unknown-tool fallback, request_resources), `run_tool_loop` direct (event
+  order tool_start→tool→delta→done, working list, DB rows), and the parent
+  `/api/chat` event sequence == the direct loop's (ids stripped).
+- **Verification:** `py_compile` + `import main, agent_loop` OK. Harnesses vs
+  the 2026-12-28 baseline: repro-tool-loop ALL 10 cases; repro-agent-loop ALL
+  PASS; repro-extensions-builtins ALL PASS; repro-context-note ALL PASS;
+  repro-chat-naming ALL PASS; repro-casual-tools same 2 pre-existing FAILs
+  (sandbox label `wsl` vs `on`); repro-mode-prompts same 4 pre-existing FAILs;
+  repro-resource-cart same pre-existing harness error (`max_tokens` kwarg);
+  repro-engines-adapter/commands, repro-think-levels, repro-engine-switches,
+  repro-update-check ALL PASS. Also diffed the full NDJSON event stream + DB
+  messages (roles/content/tool_calls/stats, ids normalized) against a HEAD
+  worktree across 23 scripted scenarios (tool calls, multi-tool round, ws_*,
+  builders + code recovery, failures, content heal, budget exhausted, nudge,
+  error chunk, disabled tool, real doc read, run_python exception): IDENTICAL
+  (293 lines each).
+- **Not done (Phase B+):** `call_subagent` tool, sub-agent prompt/context
+  isolation, frontend rendering of sub-agent events.
+
+
+---
+
+# Su1ra work session — 2026-12-28 (sub-agent design Phase B — call_subagent)
+
+Uncommitted working-tree changes (user asked to leave them uncommitted). Phase B
+adds the `call_subagent` tool on top of Phase A's `agent_loop.run_tool_loop`.
+
+- **`backend/agent_loop.py`** — `ToolContext` gains `persist=True`,
+  `max_rounds=MAX_TOOL_ROUNDS`, `depth=0`; `run_tool_loop` uses `ctx.max_rounds`
+  and skips the assistant/tool DB writes when `ctx.persist` is False.
+  `run_subagent(arguments, ctx, result_box)` = async generator driving a NESTED
+  `run_tool_loop` on a fresh `working` list (`Task: …` + optional `Context:`),
+  parent model, focused system prompt (+ Workspace ROOT/PROJECT when ws tools are
+  armed), think=False default, `persist=False`, `max_rounds` 3 default / 5 hard
+  cap, `timeout_s` 120 default / 300 cap (queue + driver task + deadline; timeout
+  cancels the nested loop). Tool subset = parent `armed` ∩ mode set −
+  `{call_subagent, ws_cd, request_resources}` − `disabled_tools`; `mode:"read"`
+  default = ws_ls/ws_read/read_document/web_search/fetch_url/run_python/
+  run_shell/get_datetime; `mode:"build"` (build parent only, else refused) adds
+  ws_write/ws_edit/ws_mkdir/build_*. Depth guard (`depth>=1` refused) on top of
+  the subset exclusion. `_CountingEngine` proxy counts rounds (one stream_chat
+  call = one round); `_subagent_tool_summary` builds the compact trace entries;
+  `_format_subagent_result` builds `[subagent · model · N rounds · M tool
+  calls]` + answer + `[trace: …]`, capped at 8000 chars (answer trimmed first,
+  trace cap 1200). `execute_tool` has a `call_subagent` branch (drains the
+  generator for direct callers); `run_tool_loop` drives the generator itself
+  when `call_subagent` is armed so the `subagent_start` / `subagent_tool` /
+  `subagent_done` events stream live — the sub-agent's own chunks are consumed
+  and never leak into the parent stream. `model` arg accepted but ignored
+  (Phase B = same model only).
+- **`backend/main.py`** — `call_subagent` tool definition in `TOOLS` (task
+  required; model/mode/context/max_rounds/timeout_s/think optional) — everywhere
+  tier so it lands in `EVERYWHERE_TOOLS` automatically; casual guidance +
+  build directive mention it when armed.
+- **`backend/tool_registry.py`** — `call_subagent` row (everywhere,
+  casual+build, can_disable True).
+- **`frontend/src/components/ChatView.jsx` + `index.css`** — `SubagentBlock`:
+  a collapsible card for tool rows starting with `[subagent · ` (header label,
+  timeout/error notes, answer, trace). api.js already ignores unknown NDJSON
+  keys, so the subagent_* events don't break the stream.
+- **`report/report/repro-subagent.py` (new)** — 76 checks, ALL PASS:
+  registration/schema; nested loop (fresh working list, parent model, system
+  prompt, think off, 4 engine calls); event order + payloads; no delta leak;
+  result format/header/trace; DB isolation (3 rows, no sub-agent transcript);
+  read/build/casual subsets; disabled_tools; model arg ignored; context/think
+  args; recursion (no call_subagent in subset, tier-gate refusal, depth guard);
+  max_rounds 2 + hard cap 5 + budget round without tools; timeout (1.07s vs 5s
+  sleep, status=timeout, exit 1); 8000-char output cap; cancel (0.03s close, no
+  leftover tasks, no sub-agent rows); /api/chat NDJSON in build + casual.
+- **Verification:** `py_compile` + `import main, agent_loop` OK; `npm run build`
+  OK; harness suite vs the 2026-12-28 baseline: repro-agent-loop ALL PASS (14),
+  repro-extensions-builtins ALL PASS (47), repro-context-note ALL PASS (9),
+  repro-engines-adapter ALL PASS (60), repro-engine-switches ALL PASS (12),
+  repro-think-levels ALL PASS (58), repro-chat-naming ALL PASS (17),
+  repro-update-check ALL PASS (37), repro-tool-loop ALL 10 cases,
+  repro-engines-commands ALL PASS on re-run (first run hit a Windows
+  ConnectionResetError flake), repro-casual-tools same 2 pre-existing FAILs
+  (sandbox label wsl vs on), repro-mode-prompts same 4 pre-existing FAILs
+  (CONTEXT_NOTE_RULE), repro-resource-cart same pre-existing harness error
+  (max_tokens kwarg). SubagentBlock parsing checked in node against 3 real
+  output shapes.
+- **Not done (Phase C/D):** subagent_model / subagent_base_url settings + the
+  per-call model override (Phase C); profiles, streaming card, background tasks
+  (Phase D). Installer NOT rebuilt; nothing committed.
+
+## 2026-12-28 — sub-agent Phase C (subagent_model / subagent_think / subagent_base_url)
+
+Uncommitted working-tree changes on top of Phase A + B (user asked to leave them
+uncommitted).
+
+- **`backend/agent_loop.py`** — new resolution helpers:
+  `resolve_subagent_model(arguments, ctx)` (per-call `model` arg > `subagent_model`
+  setting > parent model; stripped, 200-char cap), `resolve_subagent_think(arguments)`
+  (per-call `think` arg > `subagent_think` setting > false; canonicalized via
+  `store.normalize_think` → `ollama.normalize_think_param`, invalid values degrade
+  to False), `resolve_subagent_engine(ctx)` (`subagent_base_url` set →
+  `engine_registry.get_engine(provider="openai_compat", base_url=..., api_key=
+  compat_api_key)`; empty → parent's `ctx.engine`). `run_subagent` uses all three:
+  the nested loop runs on the resolved engine/model/think, `subagent_start` carries
+  the resolved model, and the result header shows the resolved model. Multiple
+  call_subagent calls in one round still run SEQUENTIALLY (distinct-engine
+  concurrency deferred to Phase D).
+- **`backend/main.py`** — `SettingsUpdate` gains `subagent_model` /
+  `subagent_think` / `subagent_base_url`; GET /api/settings returns them (default
+  ""); PATCH validates (model strip + 200 cap; think via store.normalize_think,
+  422 on invalid; base_url http(s) or empty, 500 cap); "nothing to update" guard
+  updated. `call_subagent` schema descriptions updated (`model` now honored,
+  `think` defaults to the setting).
+- **`frontend/src/App.jsx`** — `subagent` state `{model, think, baseUrl}` seeded
+  from GET /api/settings; `saveSettings` accepts `subagentModel` / `subagentThink`
+  / `subagentBaseUrl` and PATCHes `subagent_model` / `subagent_think` /
+  `subagent_base_url` (base URL skipped mid-typing unless empty or http(s));
+  props passed to SettingsModal.
+- **`frontend/src/components/SettingsModal.jsx`** — "Sub-agents — call_subagent"
+  section under the loadout grid: model text input + installed-model picker
+  (commitNow), ThinkLadder (commitNow), base URL input (debounced autosave),
+  resolution note.
+- **`report/report/repro-subagent.py`** — Phase C checks: per-call model arg
+  overrides parent + setting; `subagent_model` setting used when no arg; header
+  shows the resolved model; `subagent_think` setting / per-call override / ultra
+  alias / invalid degrade; empty base_url → parent engine; base_url builds an
+  OpenAICompat engine; monkeypatched `get_engine` asserts provider/base_url/
+  compat_api_key and that the sub-agent is routed to the remote engine while the
+  parent stays on its own; /api/settings GET/PATCH round-trip + 422 validation +
+  200-char cap + clear.
+- **Verification:** `py_compile` + `import main, agent_loop` OK; `repro-subagent.py`
+  ALL CHECKS PASSED (Phase B + Phase C checks); `cd frontend && npm run build` OK
+  (built in 6.02s). Harness suite vs the 2026-12-28 baseline: repro-agent-loop,
+  repro-extensions-builtins, repro-context-note, repro-engines-adapter (exit 0;
+  logged ConnectionResetError warnings only), repro-engine-switches,
+  repro-think-levels, repro-chat-naming, repro-update-check, repro-tool-loop,
+  repro-engines-commands (exit 0; logged ConnectionResetError warning) all pass;
+  repro-casual-tools same 2 pre-existing FAILs (sandbox label wsl vs on);
+  repro-mode-prompts same 4 pre-existing FAILs (CONTEXT_NOTE_RULE);
+  repro-resource-cart same pre-existing harness error (max_tokens kwarg).
+  Installer NOT rebuilt; nothing committed.
+
+## 2026-12-28 — sub-agent Phase D (named sub-agent profiles)
+
+- **`backend/agent_loop.py`** — `subagent_profiles` setting (JSON list of
+  `{label, model, base_url, think, description}`): `clean_subagent_profiles`
+  (max 20; label required/stripped/40 cap/unique case-insensitive; model 200
+  cap; base_url http(s) or empty; think canonical via store.normalize_think or
+  empty; description 200 cap; raises ValueError → PATCH 422),
+  `load_subagent_profiles()` (junk degrades to []), `resolve_subagent_profile`
+  (label lookup case-insensitive; unknown label raises ValueError listing
+  available labels), `subagent_profiles_text()` (one line per profile for the
+  orchestrator), `inject_subagent_profiles(tools)` (copy of the request tool
+  list with the profile listing appended to the call_subagent description —
+  TOOLS never mutated). Resolution helpers now profile-aware:
+  `resolve_subagent_model(arguments, ctx, profile)` (per-call model > profile
+  model > subagent_model setting > parent), `resolve_subagent_think(arguments,
+  profile)` (per-call think > profile think > subagent_think setting > false),
+  `resolve_subagent_engine(ctx, profile)` (profile base_url >
+  subagent_base_url setting > parent engine; non-empty base_url →
+  engine_registry.get_engine(provider="openai_compat", base_url=..., api_key=
+  compat_api_key)). `run_subagent` resolves the profile from the `profile`
+  arg (unknown label → rejected tool result with the available labels),
+  `subagent_start` carries `profile`, result header is
+  `[subagent · <label> · <model> · N rounds · M tool calls]` when a profile
+  ran (else `[subagent · <model> · ...]`).
+- **`backend/main.py`** — `SettingsUpdate.subagent_profiles`; GET /api/settings
+  returns `subagent_profiles`; PATCH validates via clean_subagent_profiles
+  (422) and stores JSON; "nothing to update" guard updated. `call_subagent`
+  schema gains `profile` (optional string) + description mentions profiles;
+  request-time tool list goes through `agent_loop.inject_subagent_profiles`;
+  build directive subagent_note appends the profile listing when profiles
+  exist.
+- **`frontend/src/App.jsx`** — `subagent.profiles` state seeded from
+  GET /api/settings; `saveSettings` accepts `subagentProfiles` and PATCHes
+  `subagent_profiles`; passed to SettingsModal as `subagentProfiles`.
+- **`frontend/src/components/SettingsModal.jsx`** — "Sub-agent profiles"
+  section below the sub-agent chooser: `[ + add sub-agent profile ]` button
+  (disabled at 20) adds a row with label, description, server select (parent
+  engine / Ollama current URL / launch profile with URL / custom URL + input),
+  model text input + installed-model picker, ThinkLadder, `[ remove ]`.
+  Text inputs ride the debounced autosave; selects/think/add/remove use
+  commitNow.
+- **`report/report/repro-subagent.py`** — schema properties include `profile`;
+  Phase D checks: GET default [], PATCH 422s (empty label, duplicate
+  case-insensitive, bad base_url, bad think, >20, non-list), round-trip +
+  caps, case-insensitive lookup, unknown label error, inject_subagent_profiles
+  enumeration + TOOLS not mutated, resolution order (profile model/think,
+  per-call model/think overrides, empty profile fields fall back to settings),
+  unknown profile refused, profile base_url routes to OpenAICompat engine
+  (monkeypatched get_engine), subagent_start profile, header label, /api/chat
+  wire description enumerates profiles, clear.
+- **Verification:** `py_compile` + `import main, agent_loop` OK;
+  `repro-subagent.py` ALL CHECKS PASSED; `cd frontend && npm run build` OK
+  (5.86s). Harness suite results appended below.
+  Suite (isolated XDG_DATA_HOME/APPDATA per script): repro-agent-loop 14 PASS,
+  repro-extensions-builtins 47 PASS, repro-tool-loop 10/10, repro-think-levels
+  58 PASS, repro-update-check 37 PASS, repro-chat-naming 17 PASS,
+  repro-context-note 9 PASS, repro-editor 11 PASS, repro-engine-switches 12 PASS,
+  repro-engines-adapter 60 PASS, repro-engines-commands 25 PASS,
+  repro-llamacpp-aux 34 PASS, repro-gguf-browser 23 PASS, repro-subagent ALL
+  CHECKS PASSED. Same pre-existing failures as baseline: repro-casual-tools 2
+  FAILs (sandbox label), repro-mode-prompts 4 FAILs (CONTEXT_NOTE_RULE),
+  repro-resource-cart harness error (max_tokens kwarg). Also observed on this
+  box, unrelated to Phase D (no files in those paths changed):
+  repro-engine-install PosixPath error, repro-editor2 FileNotFoundError,
+  repro-engines-term 4 FAILs (PTY), repro-engines-launch restarts the shell.
+  Installer NOT rebuilt; nothing committed.
+
+### 2026-12-28 — Sub-agent profiles UI click-through (Phase D follow-up)
+
+- Drove SettingsModal's Sub-agent profiles section in headless Edge (CDP,
+  1280x820 / 760x560 / 420x800) against a test backend on :8011 with a temp
+  APPDATA (user's :8000 untouched). Layout clean at all three widths: modal
+  overflowX 0, no element crossing the modal bounds, label input + [ remove ]
+  row fits, ThinkLadder wraps at 420, add button disables at 20 rows.
+- **Bug found + fixed:** `[ + add sub-agent profile ]` (and the debounced
+  autosave effect) PATCHed a freshly added profile with `label: ""`, which
+  `agent_loop.clean_subagent_profiles` rejects → 422 and "// save failed —
+  retrying" in the modal footer (also on remove while another draft was
+  unlabeled). `SettingsModal.jsx` now filters out label-less drafts via
+  `validSubProfiles()` before every `subagentProfiles` commit (commitNow and
+  buildPayload). Re-verified: 0 422s, all PATCH 200, round-trip
+  label/description/server(custom URL)/model/think persisted, save state
+  `// autosaved`, no JS errors. Frontend rebuilt.
+- **Repro check added (2026-12-28):** `report/report/repro-subagent.py`
+  section 12 covers the empty-label draft filter — PATCH rejects a label-less
+  draft mixed with a valid profile / whitespace-only / missing label (422) and
+  leaves stored profiles unchanged, the filtered valid-only list passes,
+  `SettingsModal.jsx`'s `validSubProfiles` guards all 4 `subagentProfiles`
+  commit sites, the built bundle carries the same filter at all 4 sites, and a
+  node eval of the minified filter drops label-less/whitespace drafts while
+  keeping valid rows. 138 PASS, ALL CHECKS PASSED; repro-extensions-builtins
+  and repro-agent-loop still ALL CHECKS PASSED.
