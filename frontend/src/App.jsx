@@ -169,6 +169,7 @@ export default function App() {
   const [llamacppAux, setLlamacppAux] = useState({ mmproj: true, mtp: true, engram: true })
   const [launchFlags, setLaunchFlags] = useState({ ollama: '', llamacpp: '', lmstudio: '' })
   const [subagent, setSubagent] = useState({ model: '', think: 'off', baseUrl: '', profiles: [] })
+  const [diffusion, setDiffusion] = useState({ profiles: [] })
   const [websearch, setWebsearch] = useState({ api: 'searxng', searxngUrl: '', braveKeySet: false })
   const [launchMsg, setLaunchMsg] = useState('')
   const [nudge, setNudge] = useState(null) // {content} — /build suggestion
@@ -537,6 +538,9 @@ export default function App() {
         think: settingsRes.subagent_think || 'off',
         baseUrl: settingsRes.subagent_base_url || '',
         profiles: Array.isArray(settingsRes.subagent_profiles) ? settingsRes.subagent_profiles : [],
+      })
+      setDiffusion({
+        profiles: Array.isArray(settingsRes.diffusion_profiles) ? settingsRes.diffusion_profiles : [],
       })
       setWebsearch({
         api: settingsRes.websearch_api || 'searxng',
@@ -2011,6 +2015,13 @@ export default function App() {
     })
   }
 
+  // first-run diffusion engine card: append a profile to diffusion_profiles
+  // (the backend validates; a 422 throws and the card shows the message).
+  async function addDiffusionProfile(profile) {
+    const next = [...(diffusion.profiles || []), profile]
+    await saveSettings({ diffusionProfiles: next })
+  }
+
   // nudge: switch to build mode AND re-send the same ask there
   async function acceptNudge() {
     if (!nudge) return
@@ -2034,7 +2045,7 @@ export default function App() {
     if (updated) setConversations((prev) => prev.map((c) => (c.id === activeId ? updated : c)))
   }
 
-  async function saveSettings({ ollamaUrl, systemPrompt, systemPromptScope, temperature, contextLength, accent: newAccent, sandboxTools: sandboxPref, sandboxBackend: sandboxBackendPref, loadoutCasualModel, loadoutCodeModel, loadoutCasualCtx, loadoutCodeCtx, loadoutCasualThink, loadoutCodeThink, bgBrightness: newBrightness, bgContrast: newContrast, engine: newEngine, engineVulkan: vulkanPref, engineIgpu: igpuPref, workspaceRoot, activeProject, provider: newProvider, compatBaseUrl: newCompatUrl, compatApiKey: newCompatKey, compatMaxTokens: newCompatMax, launchProfiles: launchProfilesPref, disabledTools, launchLlamacppMmproj, launchLlamacppMtp, launchLlamacppEngram, launchFlags: launchFlagsPref, websearchApi: newWsApi, websearchSearxngUrl: newSearxUrl, websearchBraveKey: newBraveKey, subagentModel, subagentThink, subagentBaseUrl, subagentProfiles }) {
+  async function saveSettings({ ollamaUrl, systemPrompt, systemPromptScope, temperature, contextLength, accent: newAccent, sandboxTools: sandboxPref, sandboxBackend: sandboxBackendPref, loadoutCasualModel, loadoutCodeModel, loadoutCasualCtx, loadoutCodeCtx, loadoutCasualThink, loadoutCodeThink, bgBrightness: newBrightness, bgContrast: newContrast, engine: newEngine, engineVulkan: vulkanPref, engineIgpu: igpuPref, workspaceRoot, activeProject, provider: newProvider, compatBaseUrl: newCompatUrl, compatApiKey: newCompatKey, compatMaxTokens: newCompatMax, launchProfiles: launchProfilesPref, disabledTools, launchLlamacppMmproj, launchLlamacppMtp, launchLlamacppEngram, launchFlags: launchFlagsPref, websearchApi: newWsApi, websearchSearxngUrl: newSearxUrl, websearchBraveKey: newBraveKey, subagentModel, subagentThink, subagentBaseUrl, subagentProfiles, diffusionProfiles }) {
     // Autosaved on every change (no Save button) — stay open, skip invalid
     // mid-typing values instead of failing the whole patch.
     const url = (ollamaUrl || '').trim()
@@ -2094,6 +2105,7 @@ export default function App() {
       ...(subagentThink === undefined ? {} : { subagent_think: subagentThink }),
       ...(subagentBaseUrl === undefined || !((subagentBaseUrl || '').trim() === '' || /^https?:\/\//i.test((subagentBaseUrl || '').trim())) ? {} : { subagent_base_url: (subagentBaseUrl || '').trim() }),
       ...(subagentProfiles === undefined ? {} : { subagent_profiles: subagentProfiles }),
+      ...(diffusionProfiles === undefined ? {} : { diffusion_profiles: diffusionProfiles }),
     })
     if (workspaceRoot !== undefined || activeProject !== undefined) {
       const s = await api.getSettings()
@@ -2122,6 +2134,9 @@ export default function App() {
         baseUrl: subagentBaseUrl !== undefined ? subagentBaseUrl : s.baseUrl,
         profiles: subagentProfiles !== undefined ? subagentProfiles : s.profiles,
       }))
+    }
+    if (diffusionProfiles !== undefined) {
+      setDiffusion((d) => ({ ...d, profiles: diffusionProfiles }))
     }
     if (launchLlamacppMmproj !== undefined || launchLlamacppMtp !== undefined || launchLlamacppEngram !== undefined) {
       setLlamacppAux((a) => ({
@@ -2256,7 +2271,7 @@ export default function App() {
             )}
           </div>
         </header>
-        <ChatView messages={messages} status={status} streaming={streaming} showStats={showStats} onLoadToIde={loadToIde} onRunCode={runInIde} onDownloadArtifact={downloadArtifact} onOpenArtifact={openArtifact} onOllamaReady={refreshStatus} onResendFrom={resendFrom} onLaunchServer={launchServer} onChooseProvider={chooseProvider} launchMsg={launchMsg} onOpenSettings={() => setSettingsOpen(true)} />
+        <ChatView messages={messages} status={status} streaming={streaming} showStats={showStats} onLoadToIde={loadToIde} onRunCode={runInIde} onDownloadArtifact={downloadArtifact} onOpenArtifact={openArtifact} onOllamaReady={refreshStatus} onResendFrom={resendFrom} onLaunchServer={launchServer} onChooseProvider={chooseProvider} diffusionProfiles={diffusion.profiles} onAddDiffusionProfile={addDiffusionProfile} launchMsg={launchMsg} onOpenSettings={() => setSettingsOpen(true)} />
         {updateInfo && updateDismissed !== updateKey(updateInfo) && (
           <div className="nudge-bar" role="status">
             <div className="nudge-row">
@@ -2402,6 +2417,7 @@ export default function App() {
             subagentThink={subagent.think}
             subagentBaseUrl={subagent.baseUrl}
             subagentProfiles={subagent.profiles}
+            diffusionProfiles={diffusion.profiles}
             websearchApi={websearch.api}
             websearchSearxngUrl={websearch.searxngUrl}
             websearchBraveKeySet={websearch.braveKeySet}

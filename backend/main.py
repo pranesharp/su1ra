@@ -28,6 +28,7 @@ from agent_loop import (
     clean_resource_items,
     format_resource_request,
 )
+import diffusion
 import documents
 import doc_builders
 import gpumon
@@ -568,6 +569,36 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "generate_image",
+            "description": (
+                "Generate an image from a text prompt with a user-configured diffusion server "
+                "(Stable Diffusion / Flux / etc. via an OpenAI-compatible /images/generations "
+                "endpoint). The image is saved to this chat as an attachment and shown inline; "
+                "the result gives you its filename, a markdown link and its [image N] label. "
+                "Write a detailed, concrete prompt (subject, style, lighting, composition). "
+                "Named diffusion profiles may be configured — pass profile='<label>' to pick "
+                "one; the configured profiles are listed at the end of this description when "
+                "any exist. Never paste base64 or image bytes into the chat."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "prompt": {"type": "string", "description": "What to draw — detailed description of subject, style, lighting, composition"},
+                    "negative_prompt": {"type": "string", "description": "What to avoid (e.g. 'blurry, text, watermark')"},
+                    "width": {"type": "integer", "description": "Image width in pixels (64-2048, default 1024)"},
+                    "height": {"type": "integer", "description": "Image height in pixels (64-2048, default 1024)"},
+                    "steps": {"type": "integer", "description": "Sampling steps (1-100; omit for the server default)"},
+                    "cfg": {"type": "number", "description": "Classifier-free guidance scale (omit for the server default)"},
+                    "seed": {"type": "integer", "description": "Random seed for reproducibility (omit for random)"},
+                    "profile": {"type": "string", "description": "Optional diffusion profile label — picks that profile's server/model; see the profile list in this tool's description. Omit when only one profile is configured"},
+                },
+                "required": ["prompt"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "build_pptx",
             "description": (
                 "Build a real .pptx presentation from a structured outline. ALWAYS prefer "
@@ -868,6 +899,7 @@ class SettingsUpdate(BaseModel):
     subagent_think: str | None = None
     subagent_base_url: str | None = None
     subagent_profiles: list | None = None
+    diffusion_profiles: list | None = None
     cap_overrides: dict | None = None
     workspace_root: str | None = None
     active_project: str | None = None
@@ -1587,6 +1619,25 @@ async def provider_test(body: ProviderTestRequest):
     return out
 
 
+class DiffusionTestRequest(BaseModel):
+    kind: str = ""
+    base_url: str = ""
+    model: str = ""
+    api_key: str = ""
+
+
+@app.post("/api/diffusion/test")
+async def diffusion_test(body: DiffusionTestRequest):
+    """Diagnostic behind [ test ] on the diffusion engine cards: a cheap GET
+    probe against the profile's server (never a generation). Returns
+    {ok, status, detail}; the key is used, never echoed back."""
+    try:
+        kind, base = diffusion.clean_probe_target(body.kind, body.base_url)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    return await diffusion.probe(kind, base, model=body.model.strip(), api_key=body.api_key.strip())
+
+
 @app.get("/api/provider/launch/options")
 async def provider_launch_options():
     """What the GUI can start right now: detected binaries, GGUFs, saved
@@ -1906,6 +1957,7 @@ async def get_settings():
         "subagent_think": store.get_setting("subagent_think") or "",
         "subagent_base_url": store.get_setting("subagent_base_url") or "",
         "subagent_profiles": agent_loop.load_subagent_profiles(),
+        "diffusion_profiles": diffusion.load_diffusion_profiles(),
         "workspace_root": str(workspace.root()),
         "active_project": workspace.active_project(),
         "websearch_api": store.get_setting("websearch_api") or "searxng",
@@ -1956,6 +2008,7 @@ async def update_settings(body: SettingsUpdate):
         and body.subagent_think is None
         and body.subagent_base_url is None
         and body.subagent_profiles is None
+        and body.diffusion_profiles is None
         and body.cap_overrides is None
         and body.workspace_root is None
         and body.active_project is None
@@ -2103,6 +2156,13 @@ async def update_settings(body: SettingsUpdate):
         except ValueError as exc:
             raise HTTPException(422, str(exc))
         store.set_setting("subagent_profiles", json.dumps(clean))
+    if body.diffusion_profiles is not None:
+        # diffusion server profiles: [{label, kind, base_url, model, workflow, api_key, description}]
+        try:
+            clean = diffusion.clean_diffusion_profiles(body.diffusion_profiles)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc))
+        store.set_setting("diffusion_profiles", json.dumps(clean))
     if body.websearch_api is not None:
         api = body.websearch_api.strip().lower()
         if api not in ("searxng", "brave", "duckduckgo"):
@@ -2456,6 +2516,9 @@ async def chat(body: ChatRequest):
             # from the call_subagent tool description (a copy — TOOLS is static).
             if tools:
                 tools = agent_loop.inject_subagent_profiles(tools)
+                # Diffusion Phase 0: generate_image's description carries the
+                # configured diffusion profiles (a copy — TOOLS is static).
+                tools = diffusion.inject_diffusion_profiles(tools)
     # The armed names drive BOTH prompt guidance blocks and the tier gate.
     armed = {t["function"]["name"] for t in (tools or [])}
     think = body.think if body.think is not None else conversation.get("think")
@@ -2505,6 +2568,8 @@ async def chat(body: ChatRequest):
                 parts.append("get_datetime for the current OS date/time")
             if "call_subagent" in armed:
                 parts.append("call_subagent to delegate a focused sub-task to a fresh sub-agent (clean context; returns its answer + a compact trace)")
+            if "generate_image" in armed:
+                parts.append("generate_image to draw an image with the configured diffusion server (saved to this chat and shown inline)")
             if parts:
                 guidance = f"[tools: {'; '.join(parts)}. "
                 if compute:
@@ -2700,6 +2765,20 @@ async def chat(body: ChatRequest):
                     "whose label/description fits the task; otherwise omit profile).\n"
                     + profiles_text
                 )
+        image_note = ""
+        if "generate_image" in armed:
+            image_note = (
+                "For an image (illustration, photo, icon, artwork), call generate_image with a "
+                "detailed prompt — the image is saved to this chat and shown inline; reference "
+                "it in your reply with the markdown link the tool returns."
+            )
+            profiles_text = diffusion.diffusion_profiles_text()
+            if profiles_text:
+                image_note += (
+                    " Diffusion profiles are configured — pass profile='<label>' to "
+                    "generate_image to pick the matching server/model (omit when only one "
+                    "is configured).\n" + profiles_text
+                )
         directive_parts = [
             opening,
             file_first,
@@ -2710,6 +2789,7 @@ async def chat(body: ChatRequest):
             resource_rules,
             listing_note,
             subagent_note,
+            image_note,
             CONTEXT_NOTE_RULE,
         ]
         directive = " ".join(p for p in directive_parts if p)

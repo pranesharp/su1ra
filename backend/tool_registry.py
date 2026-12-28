@@ -47,6 +47,9 @@ TOOL_REGISTRY = [
     {"id": "call_subagent", "kind": "tool", "tier": "everywhere", "modes": ["casual", "build"],
      "can_disable": True,
      "description": "Delegate a focused sub-task to a fresh sub-agent (clean context; returns its answer + trace)"},
+    {"id": "generate_image", "kind": "tool", "tier": "everywhere", "modes": ["casual", "build"],
+     "can_disable": True,
+     "description": "Generate an image from a prompt with a configured diffusion server (saved to the chat)"},
     # ---- build tier: act (build mode only) ----
     {"id": "ws_ls", "kind": "tool", "tier": "build", "modes": ["build"],
      "can_disable": True,

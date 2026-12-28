@@ -54,6 +54,21 @@ report/report/session-log.md; multi-engine sections added 2026-12-19.)
   (workspace_boundary, no_delete_rule, tier_gate, ssrf_guard, sandbox_default)
   are can_disable=False and rejected by validation. Empty setting = today's
   behavior exactly.
+- `backend/diffusion.py` — diffusion server integration Phase 0 (2026-12-28):
+  `diffusion_profiles` validation/load/resolve/text/inject (mirrors the
+  sub-agent profile helpers) + the `openai_images` adapter (`POST
+  {base_url}/images/generations` with `response_format=b64_json` → bytes;
+  180s timeout, 20 MB cap, size 64–2048, steps 1–100, cfg 0–30, prompt 4000
+  chars; PNG/JPEG/WEBP/GIF/BMP sniff + PNG dims). `a1111`/`comfy` kinds
+  validate but raise a clear "not implemented yet" error (Phase 1/2).
+  `probe(kind, base_url, model, api_key)` = cheap GET reachability probe
+  behind `POST /api/diffusion/test` (5s timeout, never a generation):
+  openai_images GETs `{base}/models` (Bearer key if given; 404/405 falls back
+  to GET `{base}`), a1111 GETs `/sdapi/v1/sd-models`, comfy GETs
+  `/system_stats`; returns `{ok, status, detail}` (detail names the endpoint,
+  model count + found/not listed, and the honest Phase 1/2 note for a1111/
+  comfy). `clean_probe_target` validates kind + http(s) base_url → 422.
+  Harness: `report/report/repro-diffusion.py`.
 - `backend/runner.py` — tool-run executor (30s timeout, 2000-line/1MB caps); also owns
   the ONE python resolver `python_exe()` (main.py's editor `python_exe` is a thin
   alias) + `child_spawn_kwargs()` (CREATE_NO_WINDOW on nt) — use both for any child spawn
@@ -110,9 +125,12 @@ report/report/session-log.md; multi-engine sections added 2026-12-19.)
   by role), background model eviction (`unloadInBackground`)
 - `frontend/src/components/` — ChatView (markdown+math, user msg copy/edit/redo),
   EditorPane (CodeMirror 6 buffer + xterm output; was IdePane), ArtifactPane (sandboxed iframe; shows file path in workspace
-  mode), ModelHub (catalog), EngineIntro (first-run engine picker — 4 cards:
-  Ollama / llama.cpp / LM Studio / custom server; also rendered compact in
-  SettingsModal's provider panel), OllamaSetup (first-run callout + troubleshooting
+  mode), ModelHub (catalog), EngineIntro (first-run engine picker — 4 chat cards:
+  Ollama / llama.cpp / LM Studio / custom server, plus a full-view-only
+  "image & video engines" section with 3 diffusion cards (OpenAI-compatible
+  images / AUTOMATIC1111-Forge / ComfyUI) that save a diffusion profile via
+  onAddDiffusionProfile; also rendered compact in SettingsModal's provider
+  panel, where the diffusion section is hidden), OllamaSetup (first-run callout + troubleshooting
   bridge), SettingsModal (autosave), ExtensionsModal (Extensions manager —
   Built-ins tab live, Tools/MCP/Skills placeholders; reachable from Settings'
   `[ extensions ]` button and `/ext`), TitleBar (floating window controls — auto-hides
@@ -386,7 +404,7 @@ report/report/session-log.md; multi-engine sections added 2026-12-19.)
   build-only workspace+builders) with a checkbox toggle, plus the locked
   "always on — safety rails" list. Toggle = immediate PATCH `disabled_tools`
   (optimistic UI, reverts + `// save failed` on error; `// autosaved` state).
-- **Registry** (`backend/tool_registry.py`): the metadata table for the 17 built-in
+- **Registry** (`backend/tool_registry.py`): the metadata table for the 18 built-in
   tools + 5 rails. `main.py` keeps `TOOLS` (definitions) and the same
   `EVERYWHERE_TOOLS` / `_TOOL_NAMES` shapes; `_EVERYWHERE` now derives from
   `tool_registry.everywhere_ids()` (single tier source). `can_disable=False` on
@@ -420,6 +438,92 @@ report/report/session-log.md; multi-engine sections added 2026-12-19.)
 - Harness: `report/report/repro-extensions-builtins.py` (46 checks: registry
   integrity, settings round-trip + 422s, filter + guidance in both modes, tier
   gate refusal, builtins endpoint).
+
+## Diffusion server integration — Phase 0 (2026-12-28)
+
+- **Setting `diffusion_profiles`** = JSON list of `{label, kind, base_url,
+  model, workflow, api_key, description}` (max 20; label required, 40 chars,
+  unique case-insensitive; kind ∈ `openai_images | a1111 | comfy`; base_url
+  http(s) or empty — an empty one fails at call time with a teaching error;
+  model 200, workflow 20000, api_key 500, description 200). Validated by
+  `diffusion.clean_diffusion_profiles` (PATCH 422 on violation); GET
+  `/api/settings` returns the cleaned list (api_key IS echoed — local app);
+  corrupt setting degrades to []. SettingsModal has a "Diffusion profiles —
+  generate_image" section below the sub-agent profiles (label, description,
+  kind select, base_url, model, api_key; `validDiffProfiles` filters
+  label-less drafts out of every commit, same rule as subagent profiles).
+- **Tool `generate_image(prompt, negative_prompt?, width?, height?, steps?,
+  cfg?, seed?, profile?)`** — tier everywhere, can_disable True (registry row
+  + TOOLS schema + `agent_loop._generate_image` branch). `profile` is
+  case-insensitive; with no arg a single profile is auto-picked, several
+  require the arg, unknown/none → teaching error listing labels. Phase 1 args
+  (`reference`, `strength`, `mask`, `save_to`) are rejected clearly, not
+  ignored. `inject_diffusion_profiles` appends the profile listing to the
+  tool description (a copy — TOOLS never mutated); the casual guidance names
+  generate_image only when armed; the build directive carries the image note
+  + listing. Only `openai_images` is implemented (POST
+  `{base_url}/images/generations`, `n=1`, `response_format=b64_json`, optional
+  model/negative_prompt/steps/cfg_scale/seed, Authorization Bearer from the
+  profile api_key); a1111/comfy raise "only 'openai_images' is implemented".
+  No model-supplied URL ever reaches the network — only the profile base_url.
+- **Saving (casual, Phase 0):** result bytes → `main._store_attachment`
+  (lazy import from agent_loop) → `DATA_DIR/attachments`, kind=image,
+  filename `generated-<n><ext>` (n = next conversation image number,
+  collision suffix `-2`…). `run_tool_loop` links the attachment to the tool
+  row via `attach_to_message` so `[image N]` in the result text is the real
+  per-conversation idx. Result string: `[image ok] generated-1.png · WxH ·
+  Ns · seed N · [image N]` + `![generated-1.png](/api/attachments/<id>)` —
+  never base64. Events: tool_start/tool only (no image_start/image_done).
+- **Frontend:** ChatView `ImageBlock` (tool rows starting `[image ok]`:
+  thumbnail + header + `[ open ]` / `[ download ]`) and a react-markdown `img`
+  override that renders `/api/attachments/*` as `ChatImage` (click → artifact
+  pane via a tiny html doc wrapping the URL; download via anchor). CSS in
+  index.css (`.image-block*`, `.chat-img*`). App.jsx `diffusion.profiles`
+  state + `diffusion_profiles` saveSettings payload.
+- **Startup diffusion engine cards (2026-12-28):** `EngineIntro.jsx` renders a
+  second `image & video engines` section below the chat engine cards in the
+  full first-run view only (`!compact` — the SettingsModal compact copy hides
+  it; SettingsModal already has the full Diffusion profiles editor). Three
+  cards mirror the chat card styling (`DIFFUSION_ENGINES`): OpenAI-compatible
+  images (tag `lightest`, image-only, works today, default label `Local
+  images`, url `http://127.0.0.1:8080/v1`), AUTOMATIC1111 / Forge (tag
+  `classic local SD`, image-only txt2img/img2img/inpaint, adapter Phase 1,
+  default `Local SD`, `:7860`), ComfyUI (tag `images + video`, node-graph
+  workflows, heavier, adapter Phase 2, default `ComfyUI`, `:8188`). Clicking a
+  card opens an inline mini-form (label, base_url, model) prefilled from the
+  card; `[ add profile ]` calls `onAddDiffusionProfile` (App.jsx
+  `addDiffusionProfile` → `saveSettings({diffusionProfiles: [...existing,
+  profile]})` → PATCH `/api/settings`; 422 throws and the card shows the
+  message). Client-side checks: non-empty label, http(s) base_url, duplicate
+  label (case-insensitive) → inline error. After saving, the panel confirms
+  (openai_images: "generate_image can use it now"; a1111/comfy: "saved; the
+  <kind> adapter lands in Phase 1/2") and a `// configured: Label (kind) · ...`
+  line lists the saved profiles. Props flow App.jsx → ChatView →
+  EngineIntro (`diffusionProfiles`, `onAddDiffusionProfile`). CSS:
+  `.engine-diffusion` (dashed top rule). Verified headless Edge CDP (15
+  checks: cards render, prefills, 3 profiles PATCHed with correct kinds/urls/
+  model, duplicate inline error).
+- **`[ test ]` probe button (2026-12-28):** the shared diffusion card form
+  has a `[ test ]` ghost button next to `[ add profile ]` (disabled while
+  testing or when base_url is empty) → `POST /api/diffusion/test` with
+  `{kind, base_url, model}` → inline `// reachable: <detail>` or
+  `// unreachable: <detail>` (422s show in the error line). Works for all
+  three cards; a1111/comfy probes say reachable + "adapter lands in Phase
+  1/2 (generate_image not wired yet)". The probe never POSTs a generation
+  and contacts only the form's base_url (same trust model as the adapter).
+- **NOT in Phase 0 (Phase 1/2/3):** a1111 adapter, reference/strength/mask
+  (img2img/inpaint), `workspace.write_bytes` + `save_to`, `/api/workspace/raw`
+  + preview base-href, build-mode auto-save to `assets/` + attach,
+  `build_pptx` image use, comfy workflow adapter, `generate_video`, gallery
+  strip, mask-drawing UI, custom HTTP-template kind. No real diffusion server
+  was tested — the adapter was verified against a stub HTTP server only.
+- Harness: `report/report/repro-diffusion.py` (110 checks: registry/schema,
+  profile 422s + caps + round-trip, inject/resolve, adapter vs a local stub
+  server incl. 500/non-JSON/url/non-image/oversize/timeout/unreachable,
+  execute_tool e2e + clamps + Phase 1 rejections, run_tool_loop two-image
+  numbering + attachment linking, /api/chat wire guidance + disabled,
+  /api/diffusion/test probe (ok/fallback/500/non-JSON/unreachable/a1111/
+  comfy/422s), frontend source + built-bundle checks).
 
 ## /web browser pane (right split pane)
 

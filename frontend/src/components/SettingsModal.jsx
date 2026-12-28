@@ -165,7 +165,7 @@ function ModelSelect({ label, value, onChange, models }) {
   )
 }
 
-export default function SettingsModal({ status, conversation, accent, sandboxTools, sandboxBackend, model, models, loadout, view, onViewChange, bgBrightness, bgContrast, engine, engineVulkan, engineIgpu, provider, compatBaseUrl, compatApiKeySet, compatMaxTokens, launchProfiles, llamacppAux, launchFlags, subagentModel, subagentThink, subagentBaseUrl, subagentProfiles, onLaunched, workspace, defaultSystemPrompt, defaultSystemPromptCasual, mode, onSave, onClose, onOpenModels, onOpenExtensions, onServerChanged, onLaunchServer, websearchApi, websearchSearxngUrl, websearchBraveKeySet }) {
+export default function SettingsModal({ status, conversation, accent, sandboxTools, sandboxBackend, model, models, loadout, view, onViewChange, bgBrightness, bgContrast, engine, engineVulkan, engineIgpu, provider, compatBaseUrl, compatApiKeySet, compatMaxTokens, launchProfiles, llamacppAux, launchFlags, subagentModel, subagentThink, subagentBaseUrl, subagentProfiles, diffusionProfiles, onLaunched, workspace, defaultSystemPrompt, defaultSystemPromptCasual, mode, onSave, onClose, onOpenModels, onOpenExtensions, onServerChanged, onLaunchServer, websearchApi, websearchSearxngUrl, websearchBraveKeySet }) {
   const [ollamaUrl, setOllamaUrl] = useState(status?.url || 'http://localhost:11434')
   // which SERVER su1ra talks to (ollama native | any OpenAI-compatible /v1).
   // NOT the `engine` prop below — that stays the ollama DEVICE selector.
@@ -197,6 +197,7 @@ export default function SettingsModal({ status, conversation, accent, sandboxToo
   const [subThink, setSubThink] = useState(subagentThink || 'off')
   const [subBaseUrl, setSubBaseUrl] = useState(subagentBaseUrl || '')
   const [subProfiles, setSubProfiles] = useState(Array.isArray(subagentProfiles) ? subagentProfiles : [])
+  const [diffProfiles, setDiffProfiles] = useState(Array.isArray(diffusionProfiles) ? diffusionProfiles : [])
 
   // the backend requires a label on every profile — a freshly added row is an
   // incomplete draft until the user types one, so never PATCH it (422).
@@ -217,6 +218,26 @@ export default function SettingsModal({ status, conversation, accent, sandboxToo
     const next = subProfiles.filter((_, i) => i !== idx)
     setSubProfiles(next)
     commitNow({ subagentProfiles: validSubProfiles(next) })
+  }
+  // diffusion profiles: same draft rule — a row without a label is an
+  // incomplete draft and is never PATCHed (the backend 422s on it).
+  function validDiffProfiles(list) {
+    return (list || []).filter((p) => (p.label || '').trim())
+  }
+  function updateDiffProfile(idx, patch, immediate = false) {
+    const next = diffProfiles.map((p, i) => (i === idx ? { ...p, ...patch } : p))
+    setDiffProfiles(next)
+    if (immediate) commitNow({ diffusionProfiles: validDiffProfiles(next) })
+  }
+  function addDiffProfile() {
+    const next = [...diffProfiles, { label: '', kind: 'openai_images', base_url: '', model: '', workflow: '', api_key: '', description: '' }]
+    setDiffProfiles(next)
+    commitNow({ diffusionProfiles: validDiffProfiles(next) })
+  }
+  function removeDiffProfile(idx) {
+    const next = diffProfiles.filter((_, i) => i !== idx)
+    setDiffProfiles(next)
+    commitNow({ diffusionProfiles: validDiffProfiles(next) })
   }
   function profileServerValue(p) {
     const u = (p.base_url || '').trim()
@@ -535,6 +556,7 @@ export default function SettingsModal({ status, conversation, accent, sandboxToo
           subagentThink: subThink,
           subagentBaseUrl: subBaseUrl.trim(),
           subagentProfiles: validSubProfiles(subProfiles),
+          diffusionProfiles: validDiffProfiles(diffProfiles),
         }
   }
   const buildRef = useRef(buildPayload)
@@ -572,7 +594,7 @@ export default function SettingsModal({ status, conversation, accent, sandboxToo
         .catch(() => setSaveState('error'))
     }, 500)
     return () => clearTimeout(t)
-  }, [ollamaUrl, systemPrompt, temperature, ctxText, selectedAccent, sandboxOn, backendSel, casualModel, codeModel, casualCtxText, codeCtxText, casualThink, codeThink, bgB, bgC, engineSel, vulkanOn, igpuOn, providerSel, compatUrl, compatKey, compatMax, subModel, subThink, subBaseUrl, subProfiles])
+  }, [ollamaUrl, systemPrompt, temperature, ctxText, selectedAccent, sandboxOn, backendSel, casualModel, codeModel, casualCtxText, codeCtxText, casualThink, codeThink, bgB, bgC, engineSel, vulkanOn, igpuOn, providerSel, compatUrl, compatKey, compatMax, subModel, subThink, subBaseUrl, subProfiles, diffProfiles])
   // flush-on-unmount: fire-and-forget, no setState (we're unmounting)
   useEffect(
     () => () => {
@@ -892,6 +914,81 @@ export default function SettingsModal({ status, conversation, accent, sandboxToo
           style={{ width: '100%', marginBottom: 8 }}
         >
           [ + add sub-agent profile ]
+        </button>
+        <div className="hub-launch" style={{ marginTop: 10 }}>
+          <div className="hub-title">Diffusion profiles — generate_image</div>
+          <div className="hub-sub">image-generation servers the model can call · label each one (e.g. LocalSD, Flux) — the orchestrator reads the label + description and passes profile=&lt;label&gt; to generate_image · openai_images = any OpenAI-compatible /images/generations server (LocalAI, SwarmUI, SD.Next); a1111 / comfy adapters arrive in a later phase</div>
+        </div>
+        {diffProfiles.map((p, idx) => (
+          <div key={idx} style={{ padding: 10, marginBottom: 8, display: 'flex', flexDirection: 'column', gap: 6, border: '1px solid var(--line, #333)', borderRadius: 4 }}>
+            <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+              <input
+                type="text"
+                spellCheck={false}
+                value={p.label || ''}
+                placeholder="label — e.g. LocalSD"
+                maxLength={40}
+                onChange={(e) => updateDiffProfile(idx, { label: e.target.value })}
+                style={{ flex: 1 }}
+              />
+              <button className="btn-ghost" onClick={() => removeDiffProfile(idx)} title="remove this profile">[ remove ]</button>
+            </div>
+            <input
+              type="text"
+              spellCheck={false}
+              value={p.description || ''}
+              placeholder="description — when should the model use this server? (e.g. fast SDXL box for photos)"
+              maxLength={200}
+              onChange={(e) => updateDiffProfile(idx, { description: e.target.value })}
+            />
+            <label>
+              <span>Kind</span>
+              <select value={p.kind || 'openai_images'} onChange={(e) => updateDiffProfile(idx, { kind: e.target.value }, true)} style={{ width: '100%' }}>
+                <option value="openai_images">openai_images — OpenAI-compatible /images/generations (LocalAI, SwarmUI, SD.Next)</option>
+                <option value="a1111">a1111 — Automatic1111 / Forge / SD.Next native API (not implemented yet)</option>
+                <option value="comfy">comfy — ComfyUI workflow (not implemented yet)</option>
+              </select>
+            </label>
+            <label>
+              <span>Base URL (the server root — /images/generations is appended)</span>
+              <input
+                type="text"
+                spellCheck={false}
+                value={p.base_url || ''}
+                placeholder="http://127.0.0.1:8080/v1"
+                onChange={(e) => updateDiffProfile(idx, { base_url: e.target.value })}
+              />
+            </label>
+            <label>
+              <span>Model (empty = the server's default)</span>
+              <input
+                type="text"
+                spellCheck={false}
+                value={p.model || ''}
+                placeholder="e.g. sdxl / flux — empty = server default"
+                onChange={(e) => updateDiffProfile(idx, { model: e.target.value })}
+              />
+            </label>
+            <label>
+              <span>API key (optional — sent as Authorization: Bearer)</span>
+              <input
+                type="password"
+                spellCheck={false}
+                value={p.api_key || ''}
+                placeholder="optional"
+                onChange={(e) => updateDiffProfile(idx, { api_key: e.target.value })}
+              />
+            </label>
+          </div>
+        ))}
+        <button
+          className="btn-solid"
+          onClick={addDiffProfile}
+          disabled={diffProfiles.length >= 20}
+          title="add another diffusion server profile"
+          style={{ width: '100%', marginBottom: 8 }}
+        >
+          [ + add diffusion profile ]
         </button>
         <label>
           <span>System prompt ({mode} mode{showingDefault ? ' default' : ' — this chat only'})</span>

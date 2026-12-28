@@ -123,6 +123,81 @@ function SubagentBlock({ content }) {
   )
 }
 
+// generate_image tool output: "[image ok] generated-1.png · 1024x1024 · 18s ·
+// seed 1234 · [image 3]" + a markdown line "![generated-1.png](/api/attachments/12)".
+// Rendered as a card: thumbnail + header + [ open ] / [ download ].
+function ImageBlock({ content, onOpenArtifact }) {
+  const lines = content.split('\n')
+  const header = lines[0] || ''
+  const md = lines.find((l) => /^!\[.*\]\(\/api\/attachments\/\d+\)/.test(l)) || ''
+  const m = /^!\[(.*?)\]\((\/api\/attachments\/\d+)\)/.exec(md)
+  const src = m ? m[2] : ''
+  const name = m ? m[1] : ''
+  const label = header.replace(/^\[image ok\]\s*/, '')
+  return (
+    <div className="tool image-block">
+      <div className="tool-label">image · {label}</div>
+      {src ? (
+        <>
+          <img
+            className="image-block-thumb"
+            src={src}
+            alt={name}
+            title="click to open in the preview pane"
+            onClick={() => onOpenArtifact && onOpenArtifact(imageDoc(src, name))}
+          />
+          <div className="image-block-actions">
+            <button onClick={() => onOpenArtifact && onOpenArtifact(imageDoc(src, name))}>[ open ]</button>
+            <button onClick={() => downloadImage(src, name)}>[ download ]</button>
+          </div>
+        </>
+      ) : (
+        <pre className="tool-out">{content}</pre>
+      )}
+    </div>
+  )
+}
+
+// A generated/attached image shown inline in markdown: click opens it in the
+// artifact pane (a tiny html doc wrapping the attachment URL), plus download.
+function imageDoc(src, alt) {
+  const safeAlt = String(alt || '').replace(/[<>&"]/g, '')
+  return (
+    '<!doctype html><html><head><meta charset="utf-8"><style>' +
+    'html,body{margin:0;height:100%;background:#101018}' +
+    'body{display:flex;align-items:center;justify-content:center}' +
+    'img{max-width:100%;max-height:100%;object-fit:contain}' +
+    '</style></head><body><img src="' + src + '" alt="' + safeAlt + '"></body></html>'
+  )
+}
+
+function downloadImage(src, name) {
+  const a = document.createElement('a')
+  a.href = src
+  a.download = name || 'image.png'
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+}
+
+function ChatImage({ src, alt, onOpenArtifact }) {
+  return (
+    <span className="chat-img-wrap">
+      <img
+        className="chat-img"
+        src={src}
+        alt={alt || ''}
+        title="click to open in the preview pane"
+        onClick={() => onOpenArtifact && onOpenArtifact(imageDoc(src, alt))}
+      />
+      <span className="chat-img-actions">
+        <button onClick={() => onOpenArtifact && onOpenArtifact(imageDoc(src, alt))}>[ open ]</button>
+        <button onClick={() => downloadImage(src, alt)}>[ download ]</button>
+      </span>
+    </span>
+  )
+}
+
 function lastHtmlBlock(text) {
   const blocks = [...text.matchAll(/```html\n([\s\S]*?)(```|$)/gi)]
   return blocks.length ? blocks[blocks.length - 1][1].replace(/\n$/, '') : null
@@ -379,7 +454,7 @@ function CodeBlock({ text, lang, className, children, props, onRunCode, onDownlo
   )
 }
 
-function AssistantContent({ content, toolCalls, streaming, onLoadToIde, onRunCode, onDownloadArtifact }) {
+function AssistantContent({ content, toolCalls, streaming, onLoadToIde, onRunCode, onDownloadArtifact, onOpenArtifact }) {
   if (!content && !(toolCalls || []).length) return streaming ? <span className="cursor" /> : null
   const parts = splitThinking(content, !streaming)
   return (
@@ -393,6 +468,12 @@ function AssistantContent({ content, toolCalls, streaming, onLoadToIde, onRunCod
               remarkPlugins={[remarkGfm, remarkMath]}
               rehypePlugins={[[rehypeKatex, { throwOnError: false, strict: false }]]}
               components={{
+                img({ src, alt, node: _node, ...props }) {
+                  if (typeof src === 'string' && src.startsWith('/api/attachments/')) {
+                    return <ChatImage src={src} alt={alt} onOpenArtifact={onOpenArtifact} />
+                  }
+                  return <img src={src} alt={alt || ''} {...props} />
+                },
                 code({ className, children, ...props }) {
                   const text = String(children).replace(/\n$/, '')
                   const lang = /language-(\w+)/.exec(className || '')?.[1]
@@ -424,7 +505,7 @@ function AssistantContent({ content, toolCalls, streaming, onLoadToIde, onRunCod
   )
 }
 
-export default function ChatView({ messages, status, streaming, showStats, onLoadToIde, onRunCode, onDownloadArtifact, onOpenArtifact, onOllamaReady, onResendFrom, onLaunchServer, onChooseProvider, launchMsg, onOpenSettings }) {
+export default function ChatView({ messages, status, streaming, showStats, onLoadToIde, onRunCode, onDownloadArtifact, onOpenArtifact, onOllamaReady, onResendFrom, onLaunchServer, onChooseProvider, diffusionProfiles, onAddDiffusionProfile, launchMsg, onOpenSettings }) {
   const scrollRef = useRef(null)
   const stickRef = useRef(true)
 
@@ -459,6 +540,8 @@ export default function ChatView({ messages, status, streaming, showStats, onLoa
                   onLaunchServer={onLaunchServer}
                   onResolved={onOllamaReady}
                   onOpenSettings={onOpenSettings}
+                  diffusionProfiles={diffusionProfiles}
+                  onAddDiffusionProfile={onAddDiffusionProfile}
                   launchMsg={launchMsg}
                 />
               </>
@@ -476,6 +559,8 @@ export default function ChatView({ messages, status, streaming, showStats, onLoa
               <div key={m.id} className="msg tool-msg">
                 {(m.content || '').startsWith('[subagent · ') ? (
                   <SubagentBlock content={m.content} />
+                ) : (m.content || '').startsWith('[image ok]') ? (
+                  <ImageBlock content={m.content} onOpenArtifact={onOpenArtifact} />
                 ) : (
                   <ToolOutputBlock content={m.content} />
                 )}
@@ -483,7 +568,7 @@ export default function ChatView({ messages, status, streaming, showStats, onLoa
             ) : (
               <div key={m.id} className="msg assistant">
                 <div className="who">── assistant ─────────────────────────────</div>
-                <AssistantContent content={m.content} toolCalls={m.tool_calls} streaming={streaming} onLoadToIde={onLoadToIde} onRunCode={onRunCode} onDownloadArtifact={onDownloadArtifact} />
+                <AssistantContent content={m.content} toolCalls={m.tool_calls} streaming={streaming} onLoadToIde={onLoadToIde} onRunCode={onRunCode} onDownloadArtifact={onDownloadArtifact} onOpenArtifact={onOpenArtifact} />
                 {(() => {
                   if (!onDownloadArtifact || streaming) return null
                   const html = lastHtmlBlock(m.content || '')

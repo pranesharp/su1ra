@@ -1,0 +1,811 @@
+"""Repro: Diffusion server integration — Phase 0 (diffusion_profiles + openai_images).
+
+Covers:
+  1. Registration: registry row (everywhere, disableable), TOOLS schema,
+     EVERYWHERE_TOOLS, armed in casual + build, disabled_tools filtering +
+     tier-gate refusal.
+  2. Profile validation via PATCH /api/settings: 422s (non-list, >20, missing
+     label, duplicate label case-insensitive, bad kind, non-http base_url),
+     caps (label/description/model/api_key/workflow), GET round-trip, corrupt
+     setting degrades to [].
+  3. inject_diffusion_profiles (copy, TOOLS never mutated) + profile listing
+     text + resolve_diffusion_profile (case-insensitive, teaching error,
+     single-profile auto-pick, multiple-profiles error, none-configured error).
+  4. openai_images adapter against a local stub HTTP server: request shape
+     (path, Authorization, prompt/model/size/n/response_format/steps/cfg_scale/
+     seed/negative_prompt), b64_json decode -> PNG bytes + dims, HTTP 500,
+     non-JSON, url-instead-of-b64, non-image bytes, oversized image, timeout,
+     unreachable server, non-openai_images kinds, empty base_url.
+  5. execute_tool end-to-end: attachment stored (DATA_DIR/attachments, kind
+     image), GET /api/attachments/{id}, result format ([image ok] header +
+     markdown link), size/steps/cfg/seed clamps, unknown profile teaching
+     error, missing/too-long prompt, Phase 1 args rejected clearly, kind
+     a1111/comfy error.
+  6. run_tool_loop: two generate_image calls in one round -> generated-1.png /
+     generated-2.png, [image 1] / [image 2], attachments linked to the tool
+     rows with idx 1 / 2; /api/chat wire: tool_start + tool events, profile
+     listing injected into the generate_image description, casual guidance
+     names generate_image only when armed, build directive carries the image
+     note, disabled tool not offered and not named.
+  7. Probe endpoint POST /api/diffusion/test: openai_images GET /models (auth
+     header, model found/not listed, 404 fallback to root, HTTP 500, non-JSON),
+     unreachable server, a1111 + comfy cheap GET probes with honest phase notes,
+     422s (non-http url, empty url, unknown kind).
+  8. Frontend source checks: ChatView ImageBlock + img override, SettingsModal
+     diffusion section + validDiffProfiles draft filter, App.jsx payload,
+     EngineIntro [ test ] button + reachable/unreachable labels.
+
+Run:  XDG_DATA_HOME=$(mktemp -d) APPDATA=$(mktemp -d) .venv/Scripts/python.exe report/report/repro-diffusion.py
+"""
+import asyncio
+import base64
+import json
+import os
+import re
+import shutil
+import socket
+import struct
+import sys
+import tempfile
+import threading
+import time
+import zlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+TMP = tempfile.mkdtemp(prefix="su1ra-diffusion-")
+os.environ["XDG_DATA_HOME"] = TMP
+os.environ["APPDATA"] = TMP
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "backend"))
+
+import store  # noqa: E402
+store.init_db()
+
+import agent_loop  # noqa: E402
+import diffusion  # noqa: E402
+import main  # noqa: E402
+import ollama  # noqa: E402
+import tool_registry  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+fails = []
+
+
+def check(name, cond, extra=""):
+    print(("PASS " if cond else "FAIL "), name, extra)
+    if not cond:
+        fails.append(name)
+
+
+client = TestClient(main.app)
+
+
+# ---- stub diffusion server -------------------------------------------------
+def make_png(w, h):
+    def chunk(tag, data):
+        c = struct.pack(">I", len(data)) + tag + data
+        return c + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+    raw = (b"\x00" + b"\x00\x00\x00" * w) * h
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+
+
+STUB = {"mode": "ok", "requests": [], "png": b"", "gets": [], "get_mode": "ok"}
+
+
+class StubHandler(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        STUB["gets"].append({"path": self.path, "headers": dict(self.headers)})
+        mode = STUB["get_mode"]
+        if mode == "404models" and self.path.endswith("/models"):
+            self.send_response(404)
+            self.send_header("Content-Type", "text/plain")
+            self.end_headers()
+            self.wfile.write(b"not found")
+            return
+        if mode == "500":
+            self.send_response(500)
+            self.send_header("Content-Type", "text/plain")
+            self.end_headers()
+            self.wfile.write(b"boom: probe failed")
+            return
+        if mode == "badjson":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.end_headers()
+            self.wfile.write(b"<html>not json</html>")
+            return
+        if self.path.endswith("/models"):
+            payload = {"object": "list", "data": [{"id": "sdxl-test"}, {"id": "other-model"}]}
+        elif self.path.endswith("/sdapi/v1/sd-models"):
+            payload = [{"title": "sdxl-test"}]
+        elif self.path.endswith("/system_stats"):
+            payload = {"system": {"comfyui_version": "0.3.0"}}
+        else:
+            payload = {"ok": True}
+        out = json.dumps(payload).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(n) if n else b""
+        try:
+            body = json.loads(raw.decode("utf-8") or "{}")
+        except Exception:
+            body = {}
+        STUB["requests"].append({"path": self.path, "headers": dict(self.headers), "body": body})
+        mode = STUB["mode"]
+        if mode == "slow":
+            time.sleep(1.5)
+            mode = "ok"
+        if mode == "http500":
+            self.send_response(500)
+            self.send_header("Content-Type", "text/plain")
+            self.end_headers()
+            self.wfile.write(b"boom: model not loaded")
+            return
+        if mode == "badjson":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.end_headers()
+            self.wfile.write(b"<html>not json</html>")
+            return
+        if mode == "nob64":
+            payload = {"data": [{"url": "http://127.0.0.1/x.png"}]}
+        elif mode == "notimage":
+            payload = {"data": [{"b64_json": base64.b64encode(b"hello world").decode()}]}
+        elif mode == "big":
+            payload = {"data": [{"b64_json": base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"x" * 500).decode()}]}
+        else:
+            try:
+                w, h = (int(x) for x in str(body.get("size") or "64x64").lower().split("x"))
+            except Exception:
+                w, h = 64, 64
+            w, h = max(1, min(w, 2048)), max(1, min(h, 2048))
+            STUB["png"] = make_png(w, h)
+            payload = {"created": 1, "data": [{"b64_json": base64.b64encode(STUB["png"]).decode()}]}
+        out = json.dumps(payload).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
+
+srv = ThreadingHTTPServer(("127.0.0.1", 0), StubHandler)
+PORT = srv.server_address[1]
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+BASE = f"http://127.0.0.1:{PORT}/v1"
+
+_s = socket.socket()
+_s.bind(("127.0.0.1", 0))
+DEAD_PORT = _s.getsockname()[1]
+_s.close()
+
+
+def last_req():
+    return STUB["requests"][-1] if STUB["requests"] else {}
+
+
+def reset_stub(mode="ok"):
+    STUB["mode"] = mode
+    STUB["get_mode"] = "ok"
+    STUB["requests"].clear()
+    STUB["gets"].clear()
+
+
+def profile(label="LocalSD", kind="openai_images", base_url=None, model="sdxl-test", api_key="sk-test", **kw):
+    p = {"label": label, "kind": kind, "base_url": BASE if base_url is None else base_url,
+         "model": model, "workflow": "", "api_key": api_key, "description": ""}
+    p.update(kw)
+    return p
+
+
+# ---- 1. registry + tool schema --------------------------------------------
+row = tool_registry.entry("generate_image")
+check("registry row: generate_image exists, tool, everywhere, disableable",
+      row is not None and row["kind"] == "tool" and row["tier"] == "everywhere"
+      and row["can_disable"] is True and row["modes"] == ["casual", "build"], str(row))
+tool_names = [t["function"]["name"] for t in main.TOOLS]
+check("TOOLS has generate_image", "generate_image" in tool_names)
+check("EVERYWHERE_TOOLS has generate_image",
+      any(t["function"]["name"] == "generate_image" for t in main.EVERYWHERE_TOOLS))
+check("_TOOL_NAMES has generate_image", "generate_image" in main._TOOL_NAMES)
+schema = next(t["function"] for t in main.TOOLS if t["function"]["name"] == "generate_image")
+props = schema["parameters"]["properties"]
+check("schema: required is ['prompt']", schema["parameters"]["required"] == ["prompt"])
+check("schema: prompt/negative_prompt/width/height/steps/cfg/seed/profile present",
+      all(k in props for k in ("prompt", "negative_prompt", "width", "height", "steps", "cfg", "seed", "profile")),
+      str(sorted(props)))
+check("schema: Phase 1 args (reference/strength/mask/save_to) NOT in schema",
+      not any(k in props for k in ("reference", "strength", "mask", "save_to")))
+casual_tools = {t["function"]["name"] for t in tool_registry.armed_tools(False, main.TOOLS, main.EVERYWHERE_TOOLS)}
+build_tools = {t["function"]["name"] for t in tool_registry.armed_tools(True, main.TOOLS, main.EVERYWHERE_TOOLS)}
+check("armed in casual and build", "generate_image" in casual_tools and "generate_image" in build_tools)
+resp = client.patch("/api/settings", json={"disabled_tools": ["generate_image"]})
+check("disabled_tools accepts generate_image", resp.status_code == 200, resp.text[:120])
+check("disabled generate_image is filtered out of casual + build",
+      "generate_image" not in {t["function"]["name"] for t in tool_registry.armed_tools(False, main.TOOLS, main.EVERYWHERE_TOOLS)}
+      and "generate_image" not in {t["function"]["name"] for t in tool_registry.armed_tools(True, main.TOOLS, main.EVERYWHERE_TOOLS)})
+client.patch("/api/settings", json={"disabled_tools": []})
+
+# ---- 2. profile validation via /api/settings ------------------------------
+r = client.get("/api/settings").json()
+check("GET /api/settings has diffusion_profiles []", r.get("diffusion_profiles") == [], str(r.get("diffusion_profiles")))
+resp = client.patch("/api/settings", json={"diffusion_profiles": "nope"})
+check("PATCH non-list -> 422", resp.status_code == 422, str(resp.status_code))
+resp = client.patch("/api/settings", json={"diffusion_profiles": [profile(f"P{i}") for i in range(21)]})
+check("PATCH >20 profiles -> 422", resp.status_code == 422, str(resp.status_code))
+resp = client.patch("/api/settings", json={"diffusion_profiles": [{"kind": "openai_images", "base_url": BASE}]})
+check("PATCH missing label -> 422", resp.status_code == 422, str(resp.status_code))
+resp = client.patch("/api/settings", json={"diffusion_profiles": [profile("LocalSD"), profile("localsd")]})
+check("PATCH duplicate label (case-insensitive) -> 422", resp.status_code == 422, str(resp.status_code))
+resp = client.patch("/api/settings", json={"diffusion_profiles": [profile("LocalSD", kind="dalle")]})
+check("PATCH bad kind -> 422", resp.status_code == 422, str(resp.status_code))
+resp = client.patch("/api/settings", json={"diffusion_profiles": [profile("LocalSD", kind="")]})
+check("PATCH empty kind -> 422", resp.status_code == 422, str(resp.status_code))
+resp = client.patch("/api/settings", json={"diffusion_profiles": [profile("LocalSD", base_url="ftp://x")]})
+check("PATCH non-http base_url -> 422", resp.status_code == 422, str(resp.status_code))
+resp = client.patch("/api/settings", json={"diffusion_profiles": ["not-an-object"]})
+check("PATCH non-object profile -> 422", resp.status_code == 422, str(resp.status_code))
+check("rejected PATCHes left diffusion_profiles []",
+      client.get("/api/settings").json().get("diffusion_profiles") == [])
+
+long_p = profile("  LocalSD  ", kind="OpenAI_Images", base_url=f"  {BASE}  ",
+                 model="m" * 250, api_key="k" * 600, description="d" * 250, workflow="w" * 25000)
+resp = client.patch("/api/settings", json={"diffusion_profiles": [long_p]})
+got = client.get("/api/settings").json().get("diffusion_profiles") or []
+check("PATCH valid profile accepted + GET round-trips", resp.status_code == 200 and len(got) == 1, resp.text[:160])
+if got:
+    g = got[0]
+    check("cleaned: label trimmed, kind lowercased, base_url trimmed",
+          g["label"] == "LocalSD" and g["kind"] == "openai_images" and g["base_url"] == BASE, str(g)[:160])
+    check("caps: model 200, api_key 500, description 200, workflow 20000",
+          len(g["model"]) == 200 and len(g["api_key"]) == 500 and len(g["description"]) == 200
+          and len(g["workflow"]) == 20000, f"{len(g['model'])}/{len(g['api_key'])}/{len(g['description'])}/{len(g['workflow'])}")
+resp = client.patch("/api/settings", json={"diffusion_profiles": [profile("LocalSD", base_url="")]})
+got = client.get("/api/settings").json().get("diffusion_profiles") or []
+check("PATCH allows an empty base_url (call-time teaching error instead)",
+      resp.status_code == 200 and got and got[0]["base_url"] == "", resp.text[:120])
+store.set_setting("diffusion_profiles", "{not json")
+check("corrupt diffusion_profiles setting degrades to []", diffusion.load_diffusion_profiles() == [])
+store.set_setting("diffusion_profiles", json.dumps([{"label": "X", "kind": "bogus"}]))
+check("invalid stored diffusion_profiles degrades to []", diffusion.load_diffusion_profiles() == [])
+client.patch("/api/settings", json={"diffusion_profiles": []})
+
+# ---- 3. inject + resolve + text -------------------------------------------
+client.patch("/api/settings", json={"diffusion_profiles": [
+    profile("LocalSD", description="fast SDXL box for photos"),
+    profile("Flux", base_url="http://127.0.0.1:9999/v1", model="flux-dev", api_key=""),
+]})
+text = diffusion.diffusion_profiles_text()
+check("profiles text lists labels, kind, server, model, description",
+      "LocalSD" in text and "Flux" in text and "kind: openai_images" in text
+      and f"server: {BASE}" in text and "model: sdxl-test" in text
+      and "fast SDXL box for photos" in text, text[:200])
+orig_desc = next(t["function"]["description"] for t in main.TOOLS if t["function"]["name"] == "generate_image")
+injected = diffusion.inject_diffusion_profiles(main.TOOLS)
+inj_desc = next(t["function"]["description"] for t in injected if t["function"]["name"] == "generate_image")
+check("inject_diffusion_profiles appends the listing to generate_image only",
+      "LocalSD" in inj_desc and "Flux" in inj_desc and "Configured diffusion profiles" in inj_desc
+      and all(t["function"]["description"] == o["function"]["description"]
+              for t, o in zip(injected, main.TOOLS) if t["function"]["name"] != "generate_image"))
+check("inject_diffusion_profiles returns a copy — TOOLS untouched",
+      next(t["function"]["description"] for t in main.TOOLS if t["function"]["name"] == "generate_image") == orig_desc)
+check("inject with no profiles returns the list unchanged",
+      diffusion.inject_diffusion_profiles(main.TOOLS) is not main.TOOLS)
+client.patch("/api/settings", json={"diffusion_profiles": []})
+check("inject with no profiles configured returns tools unchanged",
+      diffusion.inject_diffusion_profiles(main.TOOLS) is main.TOOLS)
+client.patch("/api/settings", json={"diffusion_profiles": [profile("LocalSD"), profile("Flux", base_url="http://127.0.0.1:9999/v1")]})
+try:
+    p = diffusion.resolve_diffusion_profile({"profile": "localsd"})
+    check("resolve: case-insensitive label match", p["label"] == "LocalSD", str(p.get("label")))
+except ValueError as exc:
+    check("resolve: case-insensitive label match", False, str(exc))
+try:
+    diffusion.resolve_diffusion_profile({"profile": "Nope"})
+    check("resolve: unknown label raises", False)
+except ValueError as exc:
+    check("resolve: unknown label teaching error lists labels",
+          "no diffusion profile named 'Nope'" in str(exc) and "LocalSD, Flux" in str(exc), str(exc))
+try:
+    diffusion.resolve_diffusion_profile({})
+    check("resolve: multiple profiles + no arg raises", False)
+except ValueError as exc:
+    check("resolve: multiple profiles + no arg teaching error lists labels",
+          "multiple diffusion profiles" in str(exc) and "LocalSD" in str(exc) and "Flux" in str(exc), str(exc))
+client.patch("/api/settings", json={"diffusion_profiles": [profile("OnlyOne")]})
+try:
+    p = diffusion.resolve_diffusion_profile({})
+    check("resolve: single profile auto-picked with no arg", p["label"] == "OnlyOne", str(p.get("label")))
+except ValueError as exc:
+    check("resolve: single profile auto-picked with no arg", False, str(exc))
+client.patch("/api/settings", json={"diffusion_profiles": []})
+try:
+    diffusion.resolve_diffusion_profile({})
+    check("resolve: no profiles raises", False)
+except ValueError as exc:
+    check("resolve: no profiles teaching error", "no diffusion profiles configured" in str(exc), str(exc))
+
+# ---- 4. openai_images adapter against the stub server ----------------------
+prof = profile("LocalSD")
+reset_stub()
+res = asyncio.run(diffusion.generate_image(prof, prompt="a red fox in snow", negative_prompt="blurry",
+                                           width=512, height=768, steps=30, cfg=7.5, seed=42))
+req = last_req()
+check("adapter: POST {base_url}/images/generations", req.get("path") == "/v1/images/generations", str(req.get("path")))
+check("adapter: Authorization Bearer from profile api_key",
+      req.get("headers", {}).get("Authorization") == "Bearer sk-test", str(req.get("headers", {}).get("Authorization")))
+b = req.get("body", {})
+check("adapter: request body (prompt/model/n/size/response_format/steps/cfg_scale/seed/negative_prompt)",
+      b.get("prompt") == "a red fox in snow" and b.get("model") == "sdxl-test" and b.get("n") == 1
+      and b.get("size") == "512x768" and b.get("response_format") == "b64_json"
+      and b.get("steps") == 30 and b.get("cfg_scale") == 7.5 and b.get("seed") == 42
+      and b.get("negative_prompt") == "blurry", str(b))
+check("adapter: decodes b64_json to PNG bytes", res["ok"] and res["data"] == STUB["png"] and res["mime"] == "image/png"
+      and res["ext"] == ".png", f"{len(res.get('data', b''))}b")
+check("adapter: PNG dims sniffed from the header (512x768)", res["width"] == 512 and res["height"] == 768,
+      f"{res['width']}x{res['height']}")
+check("adapter: seed + elapsed + profile returned", res["seed"] == 42 and res["elapsed"] >= 0
+      and res["profile"] == "LocalSD", str({k: res[k] for k in ("seed", "elapsed", "profile")}))
+
+reset_stub()
+bare = profile("Bare", model="", api_key="")
+res2 = asyncio.run(diffusion.generate_image(bare, prompt="a cat"))
+b2 = last_req().get("body", {})
+check("adapter: minimal call omits model/steps/cfg/seed/negative_prompt, defaults 1024x1024",
+      b2.get("size") == "1024x1024" and "model" not in b2 and "steps" not in b2 and "cfg_scale" not in b2
+      and "seed" not in b2 and "negative_prompt" not in b2, str(b2))
+check("adapter: no Authorization header without api_key",
+      "Authorization" not in last_req().get("headers", {}))
+check("adapter: no seed in result when none was sent", res2["seed"] is None)
+
+reset_stub("http500")
+try:
+    asyncio.run(diffusion.generate_image(prof, prompt="x"))
+    check("adapter: HTTP 500 raises DiffusionError", False)
+except diffusion.DiffusionError as exc:
+    check("adapter: HTTP 500 raises DiffusionError with status + body",
+          "HTTP 500" in str(exc) and "model not loaded" in str(exc), str(exc))
+reset_stub("badjson")
+try:
+    asyncio.run(diffusion.generate_image(prof, prompt="x"))
+    check("adapter: non-JSON raises DiffusionError", False)
+except diffusion.DiffusionError as exc:
+    check("adapter: non-JSON raises DiffusionError", "non-JSON" in str(exc), str(exc))
+reset_stub("nob64")
+try:
+    asyncio.run(diffusion.generate_image(prof, prompt="x"))
+    check("adapter: url-instead-of-b64 raises DiffusionError", False)
+except diffusion.DiffusionError as exc:
+    check("adapter: url-instead-of-b64 raises DiffusionError", "URL instead of b64_json" in str(exc), str(exc))
+reset_stub("notimage")
+try:
+    asyncio.run(diffusion.generate_image(prof, prompt="x"))
+    check("adapter: non-image bytes raise DiffusionError", False)
+except diffusion.DiffusionError as exc:
+    check("adapter: non-image bytes raise DiffusionError", "not a recognised image" in str(exc), str(exc))
+reset_stub("big")
+_old_cap = diffusion.MAX_IMAGE_BYTES
+diffusion.MAX_IMAGE_BYTES = 100
+try:
+    asyncio.run(diffusion.generate_image(prof, prompt="x"))
+    check("adapter: oversized image raises DiffusionError", False)
+except diffusion.DiffusionError as exc:
+    check("adapter: oversized image raises DiffusionError", "too large" in str(exc), str(exc))
+finally:
+    diffusion.MAX_IMAGE_BYTES = _old_cap
+reset_stub("slow")
+try:
+    asyncio.run(diffusion.generate_image(prof, prompt="x", timeout=1.0))
+    check("adapter: timeout raises DiffusionError", False)
+except diffusion.DiffusionError as exc:
+    check("adapter: timeout raises DiffusionError", "did not answer within 1s" in str(exc), str(exc))
+reset_stub()
+try:
+    asyncio.run(diffusion.generate_image(profile("Dead", base_url=f"http://127.0.0.1:{DEAD_PORT}/v1"), prompt="x"))
+    check("adapter: unreachable server raises DiffusionError", False)
+except diffusion.DiffusionError as exc:
+    check("adapter: unreachable server raises DiffusionError", "could not reach" in str(exc), str(exc)[:120])
+try:
+    asyncio.run(diffusion.generate_image(profile("A1111", kind="a1111"), prompt="x"))
+    check("adapter: a1111 kind raises not-implemented error", False)
+except diffusion.DiffusionError as exc:
+    check("adapter: a1111 kind raises not-implemented error",
+          "only 'openai_images' is implemented" in str(exc) and "a1111" in str(exc), str(exc))
+try:
+    asyncio.run(diffusion.generate_image(profile("Comfy", kind="comfy"), prompt="x"))
+    check("adapter: comfy kind raises not-implemented error", False)
+except diffusion.DiffusionError as exc:
+    check("adapter: comfy kind raises not-implemented error", "only 'openai_images' is implemented" in str(exc), str(exc))
+try:
+    asyncio.run(diffusion.generate_image(profile("NoUrl", base_url=""), prompt="x"))
+    check("adapter: empty base_url raises teaching error", False)
+except diffusion.DiffusionError as exc:
+    check("adapter: empty base_url raises teaching error", "has no base_url" in str(exc), str(exc))
+
+# ---- 5. execute_tool end-to-end -------------------------------------------
+client.patch("/api/settings", json={"diffusion_profiles": [
+    profile("LocalSD", description="fast SDXL box"),
+    profile("A1111", kind="a1111", base_url="http://127.0.0.1:7860"),
+]})
+
+
+def make_ctx(cid, code_mode=False, tools=None, armed=None):
+    if tools is None:
+        tools = tool_registry.armed_tools(code_mode, main.TOOLS, main.EVERYWHERE_TOOLS)
+    if armed is None:
+        armed = {t["function"]["name"] for t in tools}
+    return agent_loop.ToolContext(
+        conversation_id=cid, model="stub-model", engine=None, sys_prompt="", temperature=0.7,
+        context_length=0, think=None, tools=tools, armed=set(armed),
+        tool_names=main._TOOL_NAMES, code_mode=code_mode,
+    )
+
+
+conv = store.create_conversation(model="stub-model", title="diff-e2e", code_mode=False)
+cid = conv["id"]
+ctx = make_ctx(cid)
+reset_stub()
+out = asyncio.run(agent_loop.execute_tool("generate_image", {
+    "prompt": "a red fox in snow", "width": 512, "height": 768, "steps": 30, "cfg": 7.5,
+    "seed": 42, "profile": "LocalSD",
+}, ctx))
+lines = out.result_text.split("\n")
+check("execute_tool: exit 0 + [image ok] header",
+      out.result and out.result.get("exit") == 0 and lines[0].startswith("[image ok] generated-1.png · 512x768 · "),
+      lines[0])
+check("execute_tool: header carries seed + [image 1] label",
+      "seed 42" in lines[0] and "[image 1]" in lines[0], lines[0])
+m = re.match(r"^!\[generated-1\.png\]\(/api/attachments/(\d+)\)$", lines[1] if len(lines) > 1 else "")
+check("execute_tool: markdown link line with the attachment id", m is not None, lines[1] if len(lines) > 1 else "")
+aid = int(m.group(1)) if m else 0
+ref = store.get_attachment(aid) if aid else None
+check("execute_tool: attachment row is kind image / image/png / generated-1.png in this conversation",
+      ref is not None and ref["kind"] == "image" and ref["mime"] == "image/png"
+      and ref["filename"] == "generated-1.png" and ref["conversation_id"] == cid, str(ref)[:200])
+check("execute_tool: attachment file on disk == stub PNG bytes",
+      ref is not None and Path(ref["path"]).is_file() and Path(ref["path"]).read_bytes() == STUB["png"])
+resp = client.get(f"/api/attachments/{aid}")
+check("GET /api/attachments/{id} serves the image", resp.status_code == 200
+      and resp.headers.get("content-type", "").startswith("image/png") and resp.content == STUB["png"])
+check("execute_tool: result dict carries the image metadata",
+      out.result.get("image", {}).get("attachment_id") == aid
+      and out.result["image"].get("width") == 512 and out.result["image"].get("seed") == 42
+      and out.result["image"].get("profile") == "LocalSD", str(out.result.get("image")))
+
+reset_stub()
+out = asyncio.run(agent_loop.execute_tool("generate_image", {
+    "prompt": "clamp me", "width": 99999, "height": 1, "steps": 500, "cfg": 999, "seed": -5,
+    "profile": "LocalSD",
+}, ctx))
+b = last_req().get("body", {})
+check("clamps: width 99999 -> 2048, height 1 -> 64", b.get("size") == "2048x64", str(b.get("size")))
+check("clamps: steps 500 -> 100, cfg 999 -> 30", b.get("steps") == 100 and b.get("cfg_scale") == 30.0, str(b))
+check("clamps: negative seed treated as random (omitted from the request)",
+      "seed" not in b and "seed" not in out.result_text.split("\n")[0], out.result_text.split("\n")[0])
+reset_stub()
+asyncio.run(agent_loop.execute_tool("generate_image", {
+    "prompt": "tiny", "width": 1, "height": 1, "steps": 0, "profile": "LocalSD",
+}, ctx))
+b = last_req().get("body", {})
+check("clamps: width 1 -> 64, height 1 -> 64, steps 0 -> 1",
+      b.get("size") == "64x64" and b.get("steps") == 1, str(b))
+
+out = asyncio.run(agent_loop.execute_tool("generate_image", {"prompt": "x", "profile": "Nope"}, ctx))
+check("unknown profile -> teaching error listing labels",
+      out.result_text.startswith("[generate_image rejected:") and "no diffusion profile named 'Nope'" in out.result_text
+      and "LocalSD, A1111" in out.result_text, out.result_text[:160])
+out = asyncio.run(agent_loop.execute_tool("generate_image", {"profile": "LocalSD"}, ctx))
+check("missing prompt -> rejected", out.result_text.startswith("[generate_image rejected:") and "'prompt' is required" in out.result_text,
+      out.result_text[:120])
+out = asyncio.run(agent_loop.execute_tool("generate_image", {"prompt": "x" * 4001, "profile": "LocalSD"}, ctx))
+check("prompt too long -> rejected", out.result_text.startswith("[generate_image rejected:") and "too long" in out.result_text,
+      out.result_text[:120])
+for k, v in (("reference", "image 1"), ("strength", 0.5), ("mask", "mask.png"), ("save_to", "assets/hero.png")):
+    out = asyncio.run(agent_loop.execute_tool("generate_image", {"prompt": "x", k: v, "profile": "LocalSD"}, ctx))
+    check(f"Phase 1 arg '{k}' rejected clearly",
+          out.result_text.startswith("[generate_image rejected:") and f"'{k}' is not supported yet" in out.result_text,
+          out.result_text[:140])
+out = asyncio.run(agent_loop.execute_tool("generate_image", {"prompt": "x", "profile": "A1111"}, ctx))
+check("kind a1111 via execute_tool -> clear not-implemented error",
+      out.result_text.startswith("[image error:") and "only 'openai_images' is implemented" in out.result_text,
+      out.result_text[:140])
+reset_stub("http500")
+out = asyncio.run(agent_loop.execute_tool("generate_image", {"prompt": "x", "profile": "LocalSD"}, ctx))
+check("server error via execute_tool -> [image error: ... HTTP 500 ...] + exit 1",
+      out.result_text.startswith("[image error:") and "HTTP 500" in out.result_text and out.result.get("exit") == 1,
+      out.result_text[:140])
+reset_stub()
+
+# disabled tool -> tier gate refusal (not executed)
+client.patch("/api/settings", json={"disabled_tools": ["generate_image"]})
+ctx_off = make_ctx(cid)
+out = asyncio.run(agent_loop.execute_tool("generate_image", {"prompt": "x", "profile": "LocalSD"}, ctx_off))
+check("disabled generate_image -> tier-gate refusal, nothing generated",
+      "is disabled (Extensions → Built-ins)" in out.result_text and len(STUB["requests"]) == 0, out.result_text[:120])
+client.patch("/api/settings", json={"disabled_tools": []})
+
+# ---- 6. run_tool_loop + /api/chat wire ------------------------------------
+class ScriptEngine:
+    name = "stub"
+
+    def __init__(self, script):
+        self.script = list(script)
+        self.calls = []
+
+    async def stream_chat(self, model, messages, system_prompt="", temperature=0.7, num_ctx=0,
+                          tools=None, think=None, max_tokens=None):
+        self.calls.append({
+            "system_prompt": system_prompt,
+            "tools": [t["function"]["name"] for t in (tools or [])],
+            "descs": {t["function"]["name"]: t["function"].get("description", "") for t in (tools or [])},
+        })
+        step = self.script.pop(0) if self.script else [{"delta": "fallback"}, {"done": True}]
+        for ev in step:
+            yield ev
+
+
+def tool_call(name, args):
+    return [{"tool_calls": [{"function": {"name": name, "arguments": args}}]}, {"done": True, "eval_count": 3}]
+
+
+def answer(text):
+    return [{"delta": text}, {"done": True, "eval_count": 5}]
+
+
+conv2 = store.create_conversation(model="stub-model", title="diff-loop", code_mode=False)
+cid2 = conv2["id"]
+ctx2 = make_ctx(cid2)
+# mirror the chat handler: the offered tools carry the profile listing
+ctx2.tools = diffusion.inject_diffusion_profiles(ctx2.tools)
+engine = ScriptEngine([
+    [{"tool_calls": [
+        {"function": {"name": "generate_image", "arguments": {"prompt": "first fox", "profile": "LocalSD"}}},
+        {"function": {"name": "generate_image", "arguments": {"prompt": "second fox", "profile": "LocalSD"}}},
+    ]}, {"done": True, "eval_count": 3}],
+    answer("here are your foxes"),
+])
+ctx2.engine = engine
+reset_stub()
+
+
+async def run_loop():
+    evs = []
+    async for ev in agent_loop.run_tool_loop(ctx2, [{"role": "user", "content": "draw two foxes"}]):
+        evs.append(ev)
+    return evs
+
+
+evs = asyncio.run(run_loop())
+tool_evs = [e["tool"] for e in evs if "tool" in e]
+check("loop: two tool events, both generate_image, exit 0",
+      len(tool_evs) == 2 and all(t["name"] == "generate_image" and t["exit"] == 0 for t in tool_evs),
+      str([(t["name"], t["exit"]) for t in tool_evs]))
+check("loop: tool_start events fired for generate_image",
+      sum(1 for e in evs if "tool_start" in e and e["tool_start"]["name"] == "generate_image") == 2)
+check("loop: results are generated-1.png [image 1] then generated-2.png [image 2]",
+      tool_evs[0]["output"].split("\n")[0].startswith("[image ok] generated-1.png · ")
+      and "[image 1]" in tool_evs[0]["output"].split("\n")[0]
+      and tool_evs[1]["output"].split("\n")[0].startswith("[image ok] generated-2.png · ")
+      and "[image 2]" in tool_evs[1]["output"].split("\n")[0],
+      tool_evs[0]["output"].split("\n")[0] + " | " + tool_evs[1]["output"].split("\n")[0])
+atts = [a for a in store.get_attachments_for_conversation(cid2) if a["kind"] == "image"]
+check("loop: both attachments linked to their tool rows with idx 1 and 2",
+      len(atts) == 2 and [a["idx"] for a in atts] == [1, 2]
+      and all(a["message_id"] is not None for a in atts), str([(a["filename"], a["idx"], a["message_id"]) for a in atts]))
+check("loop: generate_image description sent to the model carries the profile listing",
+      "LocalSD" in engine.calls[0]["descs"].get("generate_image", "")
+      and "A1111" in engine.calls[0]["descs"].get("generate_image", ""),
+      engine.calls[0]["descs"].get("generate_image", "")[-120:])
+
+# /api/chat wire (casual + build)
+async def fake_supports_tools(model):
+    return True
+
+
+async def fake_false(model):
+    return False
+
+
+async def fake_ctx_len(model):
+    return 0
+
+
+ollama.model_supports_tools = fake_supports_tools
+ollama.model_supports_vision = fake_false
+ollama.model_supports_think = fake_false
+ollama.model_context_length = fake_ctx_len
+main.ollama.model_supports_tools = fake_supports_tools
+
+wire_capture = []
+
+
+def make_fake_chat(script):
+    state = {"n": 0}
+
+    async def fake_stream_chat(model, messages, system_prompt="", temperature=0.7, num_ctx=0,
+                               tools=None, think=None, max_tokens=0):
+        wire_capture.append({
+            "system_prompt": system_prompt,
+            "tools": [t["function"]["name"] for t in (tools or [])],
+            "descs": {t["function"]["name"]: t["function"].get("description", "") for t in (tools or [])},
+        })
+        step = script[state["n"]] if state["n"] < len(script) else [{"delta": "fallback"}, {"done": True}]
+        state["n"] += 1
+        for ev in step:
+            yield ev
+
+    return fake_stream_chat
+
+
+fake = make_fake_chat([
+    tool_call("generate_image", {"prompt": "a wire fox", "profile": "LocalSD"}),
+    answer("done — here is your fox"),
+])
+ollama.stream_chat = fake
+main.ollama.stream_chat = fake
+conv3 = store.create_conversation(model="stub-model", title="diff-wire", code_mode=False)
+wire = []
+with client.stream("POST", "/api/chat", json={
+    "conversation_id": conv3["id"], "content": "draw a fox", "model": "stub-model",
+    "tools": True, "code_mode": False, "think": "off",
+}) as resp:
+    check("wire casual: status 200", resp.status_code == 200)
+    for line in resp.iter_lines():
+        if line:
+            wire.append(json.loads(line))
+check("wire casual: generate_image offered + description carries profiles",
+      "generate_image" in wire_capture[0]["tools"] and "LocalSD" in wire_capture[0]["descs"].get("generate_image", ""))
+check("wire casual: system prompt names generate_image",
+      "generate_image" in wire_capture[0]["system_prompt"])
+check("wire casual: tool_start + tool events on the wire",
+      any(e.get("tool_start", {}).get("name") == "generate_image" for e in wire)
+      and any(e.get("tool", {}).get("name") == "generate_image" and e["tool"]["exit"] == 0 for e in wire))
+check("wire casual: final answer delta intact",
+      [e["delta"] for e in wire if "delta" in e] == ["done — here is your fox"])
+
+# build mode directive
+wire_capture.clear()
+fake = make_fake_chat([answer("ok")])
+ollama.stream_chat = fake
+main.ollama.stream_chat = fake
+conv4 = store.create_conversation(model="stub-model", title="diff-wire-build", code_mode=True)
+with client.stream("POST", "/api/chat", json={
+    "conversation_id": conv4["id"], "content": "hi", "model": "stub-model",
+    "tools": True, "code_mode": True, "think": "off",
+}) as resp:
+    for _ in resp.iter_lines():
+        pass
+check("wire build: directive carries the generate_image note + profile listing",
+      "generate_image" in wire_capture[0]["system_prompt"]
+      and "Diffusion profiles are configured" in wire_capture[0]["system_prompt"]
+      and "LocalSD" in wire_capture[0]["system_prompt"],
+      wire_capture[0]["system_prompt"][-200:])
+
+# disabled -> not offered, not named
+client.patch("/api/settings", json={"disabled_tools": ["generate_image"]})
+wire_capture.clear()
+fake = make_fake_chat([answer("ok")])
+ollama.stream_chat = fake
+main.ollama.stream_chat = fake
+conv5 = store.create_conversation(model="stub-model", title="diff-wire-off", code_mode=False)
+with client.stream("POST", "/api/chat", json={
+    "conversation_id": conv5["id"], "content": "hi", "model": "stub-model",
+    "tools": True, "code_mode": False, "think": "off",
+}) as resp:
+    for _ in resp.iter_lines():
+        pass
+check("wire disabled: generate_image not offered and not named in the prompt",
+      "generate_image" not in wire_capture[0]["tools"]
+      and "generate_image" not in wire_capture[0]["system_prompt"],
+      str(wire_capture[0]["tools"]))
+client.patch("/api/settings", json={"disabled_tools": []})
+
+# ---- 7. probe endpoint (POST /api/diffusion/test) -------------------------
+reset_stub()
+resp = client.post("/api/diffusion/test", json={"kind": "openai_images", "base_url": BASE, "model": "sdxl-test", "api_key": "sk-test"})
+r = resp.json()
+check("probe openai_images: ok against stub /models",
+      resp.status_code == 200 and r.get("ok") is True and r.get("status") == 200, str(r))
+check("probe openai_images: detail names GET /models + the model found",
+      "GET /models" in r.get("detail", "") and "sdxl-test found" in r.get("detail", ""), r.get("detail"))
+auth = (STUB["gets"][-1]["headers"].get("Authorization") or STUB["gets"][-1]["headers"].get("authorization")) if STUB["gets"] else None
+check("probe openai_images: sent Authorization header, hit /v1/models",
+      auth == "Bearer sk-test" and STUB["gets"] and STUB["gets"][-1]["path"] == "/v1/models",
+      str(STUB["gets"][-1] if STUB["gets"] else None))
+check("probe openai_images: never POSTs (no generation)", STUB["requests"] == [])
+resp = client.post("/api/diffusion/test", json={"kind": "openai_images", "base_url": BASE, "model": "nope"})
+r = resp.json()
+check("probe openai_images: unknown model still ok, detail says not listed",
+      r.get("ok") is True and "nope not listed" in r.get("detail", ""), r.get("detail"))
+STUB["get_mode"] = "404models"
+STUB["gets"].clear()
+resp = client.post("/api/diffusion/test", json={"kind": "openai_images", "base_url": BASE})
+r = resp.json()
+check("probe openai_images: /models 404 falls back to GET root",
+      r.get("ok") is True and "GET / → 200" in r.get("detail", "")
+      and [g["path"] for g in STUB["gets"]] == ["/v1/models", "/v1"], f"{r} {STUB['gets']}")
+STUB["get_mode"] = "500"
+resp = client.post("/api/diffusion/test", json={"kind": "openai_images", "base_url": BASE})
+r = resp.json()
+check("probe openai_images: HTTP 500 -> ok False with status + body",
+      r.get("ok") is False and r.get("status") == 500 and "HTTP 500" in r.get("detail", "") and "boom" in r.get("detail", ""), str(r))
+STUB["get_mode"] = "badjson"
+resp = client.post("/api/diffusion/test", json={"kind": "openai_images", "base_url": BASE})
+r = resp.json()
+check("probe openai_images: 200 non-JSON -> ok True, plain detail",
+      r.get("ok") is True and "GET /models → 200" in r.get("detail", ""), str(r))
+reset_stub()
+resp = client.post("/api/diffusion/test", json={"kind": "openai_images", "base_url": f"http://127.0.0.1:{DEAD_PORT}/v1"})
+r = resp.json()
+check("probe unreachable server -> ok False, detail says could not reach",
+      resp.status_code == 200 and r.get("ok") is False and r.get("status") == 0 and "could not reach" in r.get("detail", ""), str(r))
+resp = client.post("/api/diffusion/test", json={"kind": "a1111", "base_url": f"http://127.0.0.1:{PORT}"})
+r = resp.json()
+check("probe a1111: ok against /sdapi/v1/sd-models, honest Phase 1 note",
+      r.get("ok") is True and "sd-models" in r.get("detail", "") and "1 checkpoint" in r.get("detail", "")
+      and "Phase 1" in r.get("detail", ""), str(r))
+resp = client.post("/api/diffusion/test", json={"kind": "comfy", "base_url": f"http://127.0.0.1:{PORT}"})
+r = resp.json()
+check("probe comfy: ok against /system_stats, version + honest Phase 2 note",
+      r.get("ok") is True and "ComfyUI 0.3.0" in r.get("detail", "") and "Phase 2" in r.get("detail", ""), str(r))
+resp = client.post("/api/diffusion/test", json={"kind": "openai_images", "base_url": "ftp://127.0.0.1:1/v1"})
+check("probe bad url (non-http) -> 422", resp.status_code == 422 and "http(s)" in resp.text, resp.text[:160])
+resp = client.post("/api/diffusion/test", json={"kind": "openai_images", "base_url": ""})
+check("probe empty base_url -> 422", resp.status_code == 422, resp.text[:160])
+resp = client.post("/api/diffusion/test", json={"kind": "midjourney", "base_url": BASE})
+check("probe unknown kind -> 422", resp.status_code == 422 and "kind must be one of" in resp.text, resp.text[:160])
+
+# ---- 8. frontend source checks --------------------------------------------
+ROOT = Path(__file__).resolve().parents[2]
+chat = (ROOT / "frontend" / "src" / "components" / "ChatView.jsx").read_text(encoding="utf-8")
+check("ChatView.jsx: ImageBlock + [image ok] dispatch + img override",
+      "function ImageBlock(" in chat and "startsWith('[image ok]')" in chat
+      and "img({ src, alt, node: _node, ...props })" in chat and "/api/attachments/" in chat)
+check("ChatView.jsx: ImageBlock has [ open ] / [ download ] actions",
+      "[ open ]" in chat and "[ download ]" in chat and "downloadImage(" in chat)
+settings_src = (ROOT / "frontend" / "src" / "components" / "SettingsModal.jsx").read_text(encoding="utf-8")
+check("SettingsModal.jsx: diffusion profiles section + draft filter",
+      "function validDiffProfiles(list)" in settings_src
+      and "[ + add diffusion profile ]" in settings_src
+      and "Diffusion profiles — generate_image" in settings_src
+      and 'value="openai_images"' in settings_src and 'value="a1111"' in settings_src and 'value="comfy"' in settings_src)
+src_sites = len(re.findall(r"diffusionProfiles: validDiffProfiles\(", settings_src))
+src_commit = len(re.findall(r"commitNow\(\{ diffusionProfiles: validDiffProfiles\(", settings_src))
+check("SettingsModal.jsx: all 4 diffusionProfiles commits go through validDiffProfiles",
+      src_sites == 4 and src_commit == 3, f"{src_sites} sites / {src_commit} commitNow")
+app_src = (ROOT / "frontend" / "src" / "App.jsx").read_text(encoding="utf-8")
+check("App.jsx: diffusion_profiles payload + state + prop",
+      "diffusion_profiles: diffusionProfiles" in app_src and "setDiffusion(" in app_src
+      and "diffusionProfiles={diffusion.profiles}" in app_src)
+intro_src = (ROOT / "frontend" / "src" / "components" / "EngineIntro.jsx").read_text(encoding="utf-8")
+check("EngineIntro.jsx: [ test ] button on the diffusion card form -> /api/diffusion/test",
+      "async function testDiffusion()" in intro_src and "'/api/diffusion/test'" in intro_src
+      and "'[ test ]'" in intro_src and "// reachable: " in intro_src and "// unreachable: " in intro_src
+      and "diffBusy === 'test'" in intro_src)
+
+dist_files = sorted((ROOT / "frontend" / "dist" / "assets").glob("index-*.js"))
+if dist_files:
+    bundle = dist_files[-1].read_text(encoding="utf-8")
+    check("built bundle: contains the diffusion profile UI + ImageBlock strings",
+          "add diffusion profile" in bundle and "[image ok]" in bundle and "diffusion_profiles" in bundle,
+          dist_files[-1].name)
+    check("built bundle: contains the diffusion probe call + reachable/unreachable labels",
+          "/api/diffusion/test" in bundle and "reachable: " in bundle and "unreachable: " in bundle,
+          dist_files[-1].name)
+else:
+    print("SKIP  built bundle check (frontend/dist not built)")
+
+print("\n" + ("ALL CHECKS PASSED" if not fails else f"FAILURES: {fails}"))
+srv.shutdown()
+shutil.rmtree(TMP, ignore_errors=True)
+sys.exit(1 if fails else 0)

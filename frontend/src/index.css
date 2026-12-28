@@ -573,6 +573,64 @@ button {
   overflow-wrap: anywhere;
 }
 
+/* generate_image card (ChatView ImageBlock) + inline chat images */
+.image-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.image-block-thumb {
+  max-width: min(100%, 420px);
+  max-height: 320px;
+  object-fit: contain;
+  border: 1px solid var(--line, #333);
+  border-radius: 4px;
+  cursor: zoom-in;
+  display: block;
+}
+
+.image-block-actions,
+.chat-img-actions {
+  display: flex;
+  gap: 8px;
+  font-size: 11px;
+}
+
+.image-block-actions button,
+.chat-img-actions button {
+  background: none;
+  border: none;
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  cursor: pointer;
+  padding: 0;
+}
+
+.image-block-actions button:hover,
+.chat-img-actions button:hover {
+  color: var(--accent-bright);
+}
+
+.chat-img-wrap {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 6px 0;
+  max-width: 100%;
+}
+
+.chat-img {
+  max-width: min(100%, 520px);
+  max-height: 420px;
+  object-fit: contain;
+  border: 1px solid var(--line, #333);
+  border-radius: 4px;
+  cursor: zoom-in;
+  display: block;
+}
+
 .tool-load:hover {
   color: var(--accent-bright);
 }
@@ -2843,6 +2901,12 @@ body.pane-resizing .ide-split {
 
 .engine-done {
   color: var(--accent);
+}
+
+.engine-diffusion {
+  margin-top: 22px;
+  padding-top: 16px;
+  border-top: 1px dashed var(--border);
 }
 
 /* model file browser (GgufBrowser) — drives/folders/.gguf picker */

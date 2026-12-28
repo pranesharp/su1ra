@@ -5,7 +5,10 @@ Living list — newest on top. Checked items move to `session-log.md` when built
 Last cleaned 2026-12-28: every item built as of today was purged (history in `session-log.md`).
 
 ## Approved / queued
-- [ ] **Diffusion server integration (proposed 2026-12-28, NOT started).** A
+- [ ] **Diffusion server integration (proposed 2026-12-28; Phase 0 BUILT
+      2026-12-28, uncommitted — `backend/diffusion.py`, `diffusion_profiles`,
+      `generate_image`, ImageBlock, `repro-diffusion.py` 94 checks; see
+      session-log). Phases 1-3 remain.** A
       `generate_image` tool that calls a user-configured diffusion server —
       same pattern as subagents (profile settings → tool description injection
       → tool branch → streamed events → chat card). Local image generation
@@ -97,11 +100,14 @@ Last cleaned 2026-12-28: every item built as of today was purged (history in `se
         clamps (64–2048, steps 1–100). Tool result small (path + dims + seed,
         never base64). Reference/mask reads restricted to attachments +
         workspace boundary. `can_disable` True.
-      - **Phases:** 0 (~1 day): `diffusion_profiles` setting + validation +
-        SettingsModal section (copy the subagent block), `backend/diffusion.py`
+      - **Phases:** 0 (~1 day, **BUILT 2026-12-28** — `diffusion_profiles`
+        setting + validation + SettingsModal section, `backend/diffusion.py`
         openai_images adapter, `generate_image` tool (registry row + schema +
-        execute_tool branch + inject profiles), save-to-attachment, inline
-        markdown render, ImageBlock — ships casual image gen. 1 (~1 day):
+        execute_tool branch + inject profiles), save-to-attachment (linked to
+        the tool row, `[image N]`), inline markdown render + ImageBlock;
+        harness `repro-diffusion.py` 94 checks; verified against a stub HTTP
+        server only — no real diffusion server tested yet; see session-log).
+        1 (~1 day):
         a1111 adapter, reference/strength/mask (img2img/inpaint),
         `workspace.write_bytes` + `save_to`, `/api/workspace/raw` + preview
         base-href, build-mode auto-save to `assets/` + attach, `build_pptx`

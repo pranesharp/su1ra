@@ -41,6 +41,45 @@ const ENGINES = [
   },
 ]
 
+// Diffusion (image / video) engines: the servers generate_image can call.
+//   openai_images - works today: any OpenAI-compatible /images/generations server
+//   a1111         - AUTOMATIC1111 / Forge native API (adapter lands in Phase 1)
+//   comfy         - ComfyUI workflows, images + video (adapter lands in Phase 2)
+// Picking a card opens a mini-form that saves a diffusion profile through
+// onAddDiffusionProfile (App.saveSettings -> PATCH diffusion_profiles).
+const DIFFUSION_ENGINES = [
+  {
+    id: 'openai_images',
+    name: 'OpenAI-compatible images',
+    tag: 'lightest',
+    blurb: 'the most lightweight option — any /v1 images server (OpenAI, LocalAI, SwarmUI, SD.Next, gateways)',
+    detail: 'image-only · works today: POST /images/generations (b64_json) · no extra install if you already run one',
+    label: 'Local images',
+    url: 'http://127.0.0.1:8080/v1',
+    note: '// works today — point it at the server root; /images/generations is appended',
+  },
+  {
+    id: 'a1111',
+    name: 'AUTOMATIC1111 / Forge',
+    tag: 'classic local SD',
+    blurb: 'the classic Stable Diffusion WebUI — lightweight for SD / SDXL checkpoints',
+    detail: 'image-only (txt2img / img2img / inpaint) · adapter lands in Phase 1 — save the profile now',
+    label: 'Local SD',
+    url: 'http://127.0.0.1:7860',
+    note: '// adapter coming in Phase 1 — the profile saves now; generate_image will say a1111 is not implemented yet',
+  },
+  {
+    id: 'comfy',
+    name: 'ComfyUI',
+    tag: 'images + video',
+    blurb: 'node-graph workflows — supports both images and video, the most flexible',
+    detail: 'heavier setup · adapter lands in Phase 2 — save the profile now',
+    label: 'ComfyUI',
+    url: 'http://127.0.0.1:8188',
+    note: '// adapter coming in Phase 2 — the profile saves now; generate_image will say comfy is not implemented yet',
+  },
+]
+
 function fmtMB(n) {
   return n ? `${(n / 1048576).toFixed(0)} MB` : ''
 }
@@ -56,6 +95,8 @@ export default function EngineIntro({
   initialEngine = null,
   initialUrl = '',
   initialKeySet = false,
+  diffusionProfiles = [],
+  onAddDiffusionProfile,
 }) {
   const [picked, setPicked] = useState(initialEngine)
   const [opts, setOpts] = useState(null)
@@ -69,6 +110,14 @@ export default function EngineIntro({
   const [testMsg, setTestMsg] = useState('')
   const [ggufPick, setGgufPick] = useState('')
   const [browserOpen, setBrowserOpen] = useState(false)
+  const [diffPicked, setDiffPicked] = useState(null)
+  const [diffLabel, setDiffLabel] = useState('')
+  const [diffUrl, setDiffUrl] = useState('')
+  const [diffModel, setDiffModel] = useState('')
+  const [diffBusy, setDiffBusy] = useState('')
+  const [diffMsg, setDiffMsg] = useState('')
+  const [diffErr, setDiffErr] = useState('')
+  const [diffTestMsg, setDiffTestMsg] = useState('')
   const ctrl = useRef(null)
 
   // Capability data for the picker: what is installed / installable right now.
@@ -224,6 +273,83 @@ export default function EngineIntro({
       await onChooseProvider?.('ollama')
       await refreshOllama()
     }
+  }
+
+  function pickDiffusion(d) {
+    setDiffPicked(d.id)
+    setDiffLabel(d.label)
+    setDiffUrl(d.url)
+    setDiffModel('')
+    setDiffMsg('')
+    setDiffErr('')
+    setDiffTestMsg('')
+  }
+
+  async function testDiffusion() {
+    const d = DIFFUSION_ENGINES.find((x) => x.id === diffPicked)
+    if (!d) return
+    const url = diffUrl.trim()
+    if (!url) { setDiffErr('enter the server URL first'); return }
+    if (!/^https?:\/\//i.test(url)) { setDiffErr('base_url must start with http:// or https://'); return }
+    setDiffBusy('test')
+    setDiffErr('')
+    setDiffMsg('')
+    setDiffTestMsg('// testing...')
+    try {
+      const r = await fetch('/api/diffusion/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind: d.id, base_url: url, model: diffModel.trim() }),
+      })
+      let res = {}
+      try { res = await r.json() } catch { /* non-JSON error body */ }
+      if (!r.ok) {
+        setDiffTestMsg('')
+        setDiffErr(typeof res.detail === 'string' ? res.detail : `probe failed (HTTP ${r.status})`)
+      } else if (res.ok) {
+        setDiffTestMsg(`// reachable: ${res.detail || 'server answered'}`)
+      } else {
+        setDiffTestMsg(`// unreachable: ${res.detail || 'no answer'}`)
+      }
+    } catch (e) {
+      setDiffTestMsg('')
+      setDiffErr(e.message || 'probe failed')
+    }
+    setDiffBusy('')
+  }
+
+  async function addDiffusion() {
+    const d = DIFFUSION_ENGINES.find((x) => x.id === diffPicked)
+    if (!d) return
+    const label = diffLabel.trim()
+    const url = diffUrl.trim()
+    if (!label) { setDiffErr('a profile needs a label'); return }
+    if (url && !/^https?:\/\//i.test(url)) { setDiffErr('base_url must start with http:// or https://'); return }
+    const existing = Array.isArray(diffusionProfiles) ? diffusionProfiles : []
+    if (existing.some((p) => (p.label || '').trim().toLowerCase() === label.toLowerCase())) {
+      setDiffErr(`a profile named ${label} already exists — pick another label`)
+      return
+    }
+    setDiffBusy('add')
+    setDiffErr('')
+    setDiffMsg('')
+    try {
+      await onAddDiffusionProfile?.({
+        label,
+        kind: d.id,
+        base_url: url,
+        model: diffModel.trim(),
+        workflow: '',
+        api_key: '',
+        description: '',
+      })
+      setDiffMsg(d.id === 'openai_images'
+        ? `// added profile ${label} — generate_image can use it now`
+        : `// added profile ${label} — saved; the ${d.id} adapter lands in ${d.id === 'a1111' ? 'Phase 1' : 'Phase 2'} (generate_image will say it is not implemented yet)`)
+    } catch (e) {
+      setDiffErr(e.message || 'could not save the profile')
+    }
+    setDiffBusy('')
   }
 
   const llamaBinary = opts?.llamacpp?.binary
@@ -389,6 +515,81 @@ export default function EngineIntro({
 
       {done && (
         <p className="prompt-note engine-done">// {done} is ready — close this and start chatting</p>
+      )}
+
+      {!compact && (
+        <div className="engine-diffusion">
+          <div className="engine-intro-head">
+            <h2>image &amp; video engines</h2>
+            <p className="prompt-note">// optional — diffusion servers the model can call with generate_image; add a profile now, it is ready in chat</p>
+          </div>
+          <div className="engine-grid">
+            {DIFFUSION_ENGINES.map((d) => (
+              <button
+                key={d.id}
+                className={`engine-card${diffPicked === d.id ? ' on' : ''}`}
+                onClick={() => pickDiffusion(d)}
+              >
+                <span className="engine-card-top">
+                  <span className="engine-name">{d.name}</span>
+                  <span className="engine-tag">{d.tag}</span>
+                </span>
+                <span className="engine-blurb">{d.blurb}</span>
+                <span className="engine-detail">{d.detail}</span>
+              </button>
+            ))}
+          </div>
+          {diffPicked && (() => {
+            const d = DIFFUSION_ENGINES.find((x) => x.id === diffPicked)
+            return (
+              <div className="engine-panel">
+                <p className="prompt-note">{d.note}</p>
+                <div className="engine-custom-row">
+                  <input
+                    type="text"
+                    spellCheck={false}
+                    value={diffLabel}
+                    maxLength={40}
+                    onChange={(e) => setDiffLabel(e.target.value)}
+                    placeholder="profile label — e.g. LocalSD"
+                    title="the orchestrator reads this label — generate_image picks the profile by it"
+                  />
+                  <input
+                    type="text"
+                    spellCheck={false}
+                    value={diffUrl}
+                    onChange={(e) => setDiffUrl(e.target.value)}
+                    placeholder={d.url}
+                    title="the server root URL"
+                  />
+                  <input
+                    type="text"
+                    spellCheck={false}
+                    value={diffModel}
+                    onChange={(e) => setDiffModel(e.target.value)}
+                    placeholder="model (optional — empty = server default)"
+                  />
+                </div>
+                <div className="engine-custom-row">
+                  <button className="btn-accent" onClick={addDiffusion} disabled={diffBusy === 'add' || !diffLabel.trim()}>
+                    {diffBusy === 'add' ? '[ adding... ]' : '[ add profile ]'}
+                  </button>
+                  <button className="btn-ghost" onClick={testDiffusion} disabled={diffBusy === 'test' || !diffUrl.trim()}>
+                    {diffBusy === 'test' ? '[ testing... ]' : '[ test ]'}
+                  </button>
+                </div>
+                {diffTestMsg && <p className="prompt-note">{diffTestMsg}</p>}
+                {diffMsg && <p className="prompt-note">{diffMsg}</p>}
+                {diffErr && <p className="setup-err">// {diffErr}</p>}
+              </div>
+            )
+          })()}
+          {Array.isArray(diffusionProfiles) && diffusionProfiles.length > 0 && (
+            <p className="prompt-note">
+              // configured: {diffusionProfiles.map((p) => `${p.label} (${p.kind})`).join(' · ')}
+            </p>
+          )}
+        </div>
       )}
     </div>
   )

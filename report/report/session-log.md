@@ -3092,3 +3092,106 @@ uncommitted).
   node eval of the minified filter drops label-less/whitespace drafts while
   keeping valid rows. 138 PASS, ALL CHECKS PASSED; repro-extensions-builtins
   and repro-agent-loop still ALL CHECKS PASSED.
+
+### 2026-12-28 — Diffusion server integration Phase 0 (diffusion_profiles + openai_images)
+
+- **Built (working tree, uncommitted):** `backend/diffusion.py` (profile
+  validation/load/resolve/text/inject + `openai_images` adapter: POST
+  `{base_url}/images/generations`, `n=1`, `response_format=b64_json` → bytes,
+  180s timeout, 20 MB cap, size 64–2048, steps 1–100, cfg 0–30, prompt 4000
+  chars, PNG/JPEG/WEBP/GIF/BMP sniff + PNG dims; `a1111`/`comfy` raise a
+  clear "only 'openai_images' is implemented" error). Setting
+  `diffusion_profiles` (SettingsUpdate + GET/PATCH /api/settings, 422s on
+  non-list/>20/missing label/duplicate label/bad kind/non-http base_url).
+  `generate_image` tool (registry row everywhere + can_disable, TOOLS schema,
+  `agent_loop._generate_image` branch, `inject_diffusion_profiles` in the chat
+  handler, casual guidance + build directive image note; Phase 1 args
+  reference/strength/mask/save_to rejected clearly). Result saved via
+  `main._store_attachment` → DATA_DIR/attachments (kind=image, filename
+  `generated-<n><ext>`), linked to the tool row in `run_tool_loop` so
+  `[image N]` is the real conversation idx; result text `[image ok] …` +
+  markdown link, never base64. Frontend: ChatView `ImageBlock` (thumbnail +
+  `[ open ]`/`[ download ]`), react-markdown `img` override → `ChatImage`
+  (click opens the artifact pane via a tiny html doc), SettingsModal
+  "Diffusion profiles — generate_image" section (validDiffProfiles draft
+  filter), App.jsx `diffusion.profiles` state + payload, index.css styles.
+  Frontend rebuilt (`dist/assets/index-AXXJxrBd.js`).
+- **Harness:** `report/report/repro-diffusion.py` — 94 PASS, ALL CHECKS PASSED
+  (registry/schema, profile 422s + caps + round-trip, inject/resolve, adapter
+  against a local stub HTTP server incl. 500/non-JSON/url/non-image/oversize/
+  timeout/unreachable, execute_tool e2e + clamps + Phase 1 rejections,
+  run_tool_loop two-image numbering + attachment linking, /api/chat wire
+  guidance + disabled tool, frontend source + built-bundle checks).
+- **Regressions:** repro-extensions-builtins 47 PASS, repro-subagent 138 PASS,
+  repro-agent-loop 14 PASS, repro-tool-loop ALL 10 CASES, repro-context-note
+  9 PASS — all ALL CHECKS PASSED. Same pre-existing failures as baseline:
+  repro-casual-tools 2 FAILs (sandbox label), repro-mode-prompts 4 FAILs
+  (casual system prompt).
+- **UI check (headless browser, temp APPDATA backend on :8011):** opened a
+  seeded chat — ImageBlock rendered (header + 320x240 thumbnail + [ open ] /
+  [ download ]), inline markdown image rendered via ChatImage, `[ open ]`
+  opened the artifact pane with the image; SettingsModal showed the Diffusion
+  profiles section with the seeded profile, `[ + add diffusion profile ]`
+  added a draft without a 422 (`// autosaved`), typing a label persisted it
+  (debounced), kind select committed immediately (a1111), `[ remove ]`
+  removed it.
+- **Not verified:** no real diffusion server was contacted (stub HTTP server
+  only). Phase 1 (a1111 adapter, reference/strength/mask, workspace
+  write_bytes + save_to, /api/workspace/raw + preview base-href, build-mode
+  auto-save to assets/, build_pptx image use) and Phases 2-3 not started.
+
+### 2026-12-28 — startup EngineIntro: diffusion (image/video) engine cards
+
+- **EngineIntro.jsx:** new full-view-only (`!compact`) `image & video engines`
+  section under the chat engine cards — 3 cards mirroring the chat card
+  styling (`DIFFUSION_ENGINES`): OpenAI-compatible images (`lightest`,
+  image-only, works today, default label `Local images`, `:8080/v1`),
+  AUTOMATIC1111 / Forge (`classic local SD`, image-only, adapter Phase 1,
+  `Local SD`, `:7860`), ComfyUI (`images + video`, node-graph workflows,
+  heavier, adapter Phase 2, `ComfyUI`, `:8188`). Clicking a card opens an
+  inline mini-form (label, base_url, model) prefilled from the card;
+  `[ add profile ]` saves a diffusion profile through
+  `onAddDiffusionProfile` (App.jsx `addDiffusionProfile` → `saveSettings({
+  diffusionProfiles: [...existing, profile]})` → PATCH `/api/settings`; a 422
+  throws and the card shows the message). Client-side checks: label required,
+  http(s) base_url, duplicate label case-insensitive → inline error. After
+  saving, the panel confirms (openai_images: "generate_image can use it now";
+  a1111/comfy: "saved; the <kind> adapter lands in Phase 1/2") and a
+  `// configured: Label (kind) · ...` line lists the saved profiles. Props
+  flow App.jsx → ChatView → EngineIntro (`diffusionProfiles`,
+  `onAddDiffusionProfile`). CSS: `.engine-diffusion` dashed top rule. The
+  compact SettingsModal copy hides the section (SettingsModal already has the
+  full Diffusion profiles editor, and its local diffProfiles state would go
+  stale against a PATCH from the cards).
+- **Verification:** `npm run build` OK (`dist/assets/index-BE5aRLWp.js`);
+  `repro-diffusion.py` 94 PASS, ALL CHECKS PASSED. Headless Edge CDP against a
+  temp-APPDATA backend on :8011 (ollama_url pointed at a fast-refusing stub so
+  the first-run view shows): 15/15 checks PASS — 3 cards render with the
+  expected names/tags/blurbs, a1111/comfy/openai_images prefills, all three
+  profiles PATCHed with the right kind/base_url/model, openai_images
+  confirmation, configured list, duplicate-label inline error with no extra
+  profile; screenshot reviewed (section renders under the chat cards).
+- **Not verified:** no real diffusion server contacted; a1111/comfy adapters
+  still Phase 1/2 (profiles save, generate_image reports not implemented).
+
+### 2026-12-28 — diffusion cards: [ test ] probe button
+
+- **Backend:** `diffusion.probe(kind, base_url, model, api_key)` +
+  `clean_probe_target` (diffusion.py) and `POST /api/diffusion/test`
+  (main.py, `DiffusionTestRequest {kind, base_url, model, api_key}`). Cheap
+  GET only, 5s timeout: openai_images → `{base}/models` (Bearer key if
+  given; 404/405 falls back to GET `{base}`), a1111 → `/sdapi/v1/sd-models`,
+  comfy → `/system_stats`. Returns `{ok, status, detail}`; invalid kind /
+  non-http / empty base_url → 422. a1111/comfy details carry the honest
+  "adapter lands in Phase 1/2 (generate_image not wired yet)" note.
+- **Frontend:** EngineIntro.jsx shared diffusion card form gains a
+  `[ test ]` ghost button beside `[ add profile ]` (disabled while testing
+  or with an empty base_url) → inline `// reachable: <detail>` /
+  `// unreachable: <detail>`; 422s land in the existing error line.
+- **Verification:** `npm run build` OK (`dist/assets/index-CPDRa8tc.js`);
+  `repro-diffusion.py` 110 PASS (was 94; +16 probe checks incl. stub GET
+  handler, 404 fallback, 500, non-JSON, unreachable, a1111/comfy, 422s,
+  EngineIntro source + bundle checks), ALL CHECKS PASSED.
+- **Not verified:** no real diffusion server contacted (stub only); no
+  headless browser click-through of the new button (no headless harness
+  exists in the repo).

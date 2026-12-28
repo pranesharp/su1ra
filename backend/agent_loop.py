@@ -24,6 +24,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Optional
 
+import diffusion
 import doc_builders
 import ollama
 import pptx_builder
@@ -839,6 +840,103 @@ async def _drain_subagent(arguments, ctx):
     return box.get("outcome") or ToolOutcome(result={"exit": 1}, result_text="[subagent error: no result]")
 
 
+# ---- generate_image (diffusion Phase 0): one image from a configured server ----
+# Phase 1 args (reference/strength/mask/save_to) are rejected with a clear
+# message rather than silently ignored — image editing and workspace saving
+# arrive with the a1111 adapter + workspace.write_bytes.
+GENERATE_IMAGE_PHASE1_ARGS = ("reference", "strength", "mask", "save_to")
+
+
+async def _generate_image(arguments, ctx):
+    """generate_image tool: call the configured diffusion server, store the
+    result as a chat attachment, return a small result + markdown link."""
+    for k in GENERATE_IMAGE_PHASE1_ARGS:
+        v = arguments.get(k)
+        if v not in (None, "", 0, False):
+            return ToolOutcome(result={"exit": 1}, result_text=(
+                f"[generate_image rejected: '{k}' is not supported yet — image editing "
+                "(reference/strength/mask) and workspace saving (save_to) arrive in a later "
+                "phase; call generate_image with prompt (+ optional negative_prompt, width, "
+                "height, steps, cfg, seed, profile) only]"
+            ))
+    prompt = str(arguments.get("prompt") or "").strip()
+    if not prompt:
+        return ToolOutcome(result={"exit": 1}, result_text=(
+            "[generate_image rejected: 'prompt' is required — describe the image you want]"
+        ))
+    if len(prompt) > diffusion.MAX_PROMPT_CHARS:
+        return ToolOutcome(result={"exit": 1}, result_text=(
+            f"[generate_image rejected: prompt is too long ({len(prompt)} chars — "
+            f"max {diffusion.MAX_PROMPT_CHARS})]"
+        ))
+    negative = arguments.get("negative_prompt")
+    negative = str(negative).strip() if negative is not None else ""
+    try:
+        profile = diffusion.resolve_diffusion_profile(arguments)
+    except ValueError as exc:
+        return ToolOutcome(result={"exit": 1}, result_text=f"[generate_image rejected: {exc}]")
+
+    def _num(key):
+        v = arguments.get(key)
+        if v is None or v == "":
+            return None
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return None
+
+    width, height, steps, cfg, seed = (_num(k) for k in ("width", "height", "steps", "cfg", "seed"))
+    try:
+        res = await diffusion.generate_image(
+            profile,
+            prompt=prompt,
+            negative_prompt=negative or None,
+            width=int(width) if width is not None else None,
+            height=int(height) if height is not None else None,
+            steps=int(steps) if steps is not None else None,
+            cfg=cfg,
+            seed=int(seed) if seed is not None else None,
+        )
+    except Exception as exc:
+        return ToolOutcome(result={"exit": 1}, result_text=f"[image error: {exc}]")
+
+    # [image N] = the conversation-wide image number attach_to_message will
+    # assign when run_tool_loop links this attachment to the tool row.
+    n = store.max_attachment_idx(ctx.conversation_id, "image") + 1
+    base = f"generated-{n}"
+    used = {a.get("filename") for a in store.get_attachments_for_conversation(ctx.conversation_id)}
+    filename = f"{base}{res['ext']}"
+    k = 2
+    while filename in used:
+        filename = f"{base}-{k}{res['ext']}"
+        k += 1
+    try:
+        import main as _main  # lazy: main imports agent_loop at module load
+        ref = _main._store_attachment(ctx.conversation_id, filename, res["mime"], res["data"])
+    except Exception as exc:
+        detail = getattr(exc, "detail", None) or str(exc)
+        return ToolOutcome(result={"exit": 1}, result_text=(
+            f"[image error: generated the image but could not save it to this chat: {detail}]"
+        ))
+    bits = [filename, f"{res['width']}x{res['height']}", f"{res['elapsed']:g}s"]
+    if res.get("seed") is not None:
+        bits.append(f"seed {res['seed']}")
+    bits.append(f"[image {n}]")
+    result_text = (
+        f"[image ok] " + " · ".join(bits) + "\n"
+        f"![{filename}](/api/attachments/{ref['id']})"
+    )
+    return ToolOutcome(
+        result={"exit": 0, "image": {
+            "attachment_id": ref["id"], "filename": filename,
+            "width": res["width"], "height": res["height"],
+            "seed": res.get("seed"), "elapsed": res["elapsed"],
+            "profile": profile["label"],
+        }},
+        result_text=result_text,
+    )
+
+
 async def execute_tool(name, arguments, ctx):
     """Run ONE tool call through the tier gate + the dispatch chain.
 
@@ -1041,6 +1139,8 @@ async def execute_tool(name, arguments, ctx):
             result_text = format_resource_request(items)
     elif name == "call_subagent":
         return await _drain_subagent(arguments, ctx)
+    elif name == "generate_image":
+        return await _generate_image(arguments, ctx)
     else:
         result = None
         result_text = f"Unknown tool: {name}. Available: {', '.join(sorted(armed)) or '(none)'}."
@@ -1161,6 +1261,17 @@ async def run_tool_loop(ctx, working):
                 outcome = await execute_tool(name, arguments, ctx)
             row = (store.add_message(ctx.conversation_id, "tool", outcome.result_text)
                    if ctx.persist else {"id": None})
+            if (ctx.persist and row.get("id") and isinstance(outcome.result, dict)
+                    and isinstance(outcome.result.get("image"), dict)
+                    and outcome.result["image"].get("attachment_id")):
+                # generated images become linked conversation attachments (the
+                # [image N] label in the result text is the idx assigned here)
+                try:
+                    store.attach_to_message(
+                        [outcome.result["image"]["attachment_id"]], row["id"], ctx.conversation_id
+                    )
+                except Exception:
+                    pass
             working.append({"role": "tool", "content": outcome.result_text})
             yield {
                 "tool": {
