@@ -33,6 +33,7 @@ import puller
 import runner
 import sandbox
 import store
+import tool_registry
 import updates
 import workspace
 
@@ -885,7 +886,9 @@ _TOOL_NAMES = frozenset(t["function"]["name"] for t in TOOLS)
 #   everywhere — read/compute: chat-scoped reads + sandboxed execution
 #                (bwrap/WSL: no user files, no workspace). Safe in casual.
 #   build      — act: workspace writes + artifact builders. Build mode only.
-_EVERYWHERE = frozenset({"read_document", "request_resources", "run_python", "run_shell", "web_search", "fetch_url", "get_datetime"})
+# The tier table lives in tool_registry.py (single source of truth for the
+# Extensions manager's Built-ins tab); EVERYWHERE_TOOLS stays the same shape.
+_EVERYWHERE = tool_registry.everywhere_ids()
 EVERYWHERE_TOOLS = [t for t in TOOLS if t["function"]["name"] in _EVERYWHERE]
 # Literal special tokens models leak into content when they break their own
 # tool-call template (observed: Qwen3.8 emitting "<|tool_call|>call:read_document[doc:1]").
@@ -1075,6 +1078,7 @@ class SettingsUpdate(BaseModel):
     compat_api_key: str | None = None
     compat_max_tokens: int | None = None
     launch_profiles: list | None = None
+    disabled_tools: list | None = None
     launch_llamacpp_mmproj: bool | None = None
     launch_llamacpp_mtp: bool | None = None
     launch_llamacpp_engram: bool | None = None
@@ -2071,6 +2075,13 @@ async def delete_model(name: str):
     return {"ok": True, "deleted": name}
 
 
+@app.get("/api/extensions/builtins")
+async def extensions_builtins():
+    """Extensions manager → Built-ins tab: the registry table with each row's
+    current disabled flag (tools toggleable, safety rails locked)."""
+    return {"builtins": tool_registry.public(), "disabled": tool_registry.disabled_list()}
+
+
 @app.get("/api/settings")
 async def get_settings():
     return {
@@ -2104,6 +2115,7 @@ async def get_settings():
         "compat_api_key_set": bool(store.get_setting("compat_api_key")),
         "compat_max_tokens": int(store.get_setting("compat_max_tokens") or 0),
         "launch_profiles": launch_profiles.custom_profiles(),
+        "disabled_tools": tool_registry.disabled_list(),
         "launch_llamacpp_mmproj": store.get_setting("launch_llamacpp_mmproj") != "0",
         "launch_llamacpp_mtp": store.get_setting("launch_llamacpp_mtp") != "0",
         "launch_llamacpp_engram": store.get_setting("launch_llamacpp_engram") != "0",
@@ -2149,6 +2161,7 @@ async def update_settings(body: SettingsUpdate):
         and body.compat_api_key is None
         and body.compat_max_tokens is None
         and body.launch_profiles is None
+        and body.disabled_tools is None
         and body.launch_llamacpp_mmproj is None
         and body.launch_llamacpp_mtp is None
         and body.launch_llamacpp_engram is None
@@ -2265,6 +2278,13 @@ async def update_settings(body: SettingsUpdate):
             clean.append({"name": nm, "command": p["command"].strip(),
                           "cwd": (p.get("cwd") or "").strip(), "url": (p.get("url") or "").strip()})
         store.set_setting("launch_profiles", json.dumps(clean))
+    if body.disabled_tools is not None:
+        # Extensions → Built-ins: ids of built-in tools the user turned off.
+        # Validated against tool_registry (unknown ids and safety rails 422).
+        try:
+            tool_registry.set_disabled(body.disabled_tools)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc))
     if body.launch_llamacpp_mmproj is not None:
         store.set_setting("launch_llamacpp_mmproj", "1" if body.launch_llamacpp_mmproj else "0")
     if body.launch_llamacpp_mtp is not None:
@@ -2621,7 +2641,11 @@ async def chat(body: ChatRequest):
         # exact "I cannot execute commands" refusal in build mode). If the
         # model truly cannot call tools it simply answers in text.
         if body.code_mode or (await engine.capabilities(model)).get("tools"):
-            tools = TOOLS if body.code_mode else EVERYWHERE_TOOLS
+            # Extensions → Built-ins: the mode's tier minus the user's
+            # disabled_tools (empty setting = every tool armed, as before).
+            tools = tool_registry.armed_tools(body.code_mode, TOOLS, EVERYWHERE_TOOLS) or None
+    # The armed names drive BOTH prompt guidance blocks and the tier gate.
+    armed = {t["function"]["name"] for t in (tools or [])}
     think = body.think if body.think is not None else conversation.get("think")
     if os.environ.get("SU1RA_DEBUG") == "1":
         # The think-leak diagnostic: what did the request resolve to, and can
@@ -2653,29 +2677,41 @@ async def chat(body: ChatRequest):
             # casual tool guidance — generated FROM the armed set so it can
             # never name a tool the model doesn't actually have (a phantom
             # "you have run_python" made the model trust the prompt over an
-            # empty tools array and plan calls it could never make)
-            armed = {t["function"]["name"] for t in tools}
+            # empty tools array and plan calls it could never make). The armed
+            # set is the mode's tier MINUS disabled_tools, so a disabled tool
+            # is never named here either.
             parts = []
-            if "run_python" in armed or "run_shell" in armed:
-                parts.append("run_python and run_shell (sandboxed — no access to the user's files or project)")
+            compute = [n for n in ("run_python", "run_shell") if n in armed]
+            if compute:
+                parts.append(f"{' and '.join(compute)} (sandboxed — no access to the user's files or project)")
             if "read_document" in armed:
                 parts.append("read_document for attached docs")
-            if "web_search" in armed:
-                parts.append("web_search + fetch_url for live web lookups (news, scores, prices, docs pages, anything past your training data)")
+            web = [n for n in ("web_search", "fetch_url") if n in armed]
+            if web:
+                parts.append(f"{' + '.join(web)} for live web lookups (news, scores, prices, docs pages, anything past your training data)")
             if "get_datetime" in armed:
                 parts.append("get_datetime for the current OS date/time")
-            sys_prompt = (
-                sys_prompt + "\n\n" if sys_prompt.strip() else ""
-            ) + (
-                f"[tools: {'; '.join(parts)}. For ANY number you would otherwise compute in your head (math, statistics, unit "
-                "conversions, date arithmetic, library availability), RUN IT and report "
-                "the printed result — estimated digits are a failure. If the user asks "
-                "for live information (scores, news, releases), call web_search FIRST — "
-                "never answer live questions from memory. If the user asks "
-                "for a FILE artifact (game, website, presentation, document, anything "
-                "saved to disk), tell them in one short line to switch to build mode — "
-                "file tools are not available here.]"
-            )
+            if parts:
+                guidance = f"[tools: {'; '.join(parts)}. "
+                if compute:
+                    guidance += (
+                        "For ANY number you would otherwise compute in your head (math, statistics, unit "
+                        "conversions, date arithmetic, library availability), RUN IT and report "
+                        "the printed result — estimated digits are a failure. "
+                    )
+                if "web_search" in armed:
+                    guidance += (
+                        "If the user asks for live information (scores, news, releases), call web_search FIRST — "
+                        "never answer live questions from memory. "
+                    )
+                guidance += (
+                    "If the user asks for a FILE artifact (game, website, presentation, document, anything "
+                    "saved to disk), tell them in one short line to switch to build mode — "
+                    "file tools are not available here.]"
+                )
+                sys_prompt = (
+                    sys_prompt + "\n\n" if sys_prompt.strip() else ""
+                ) + guidance
         # Context-note instruction (both modes, but casual has no directive so
         # it must ride here): the trailing [context note — auto-attached by the
         # system…] / [system note — not from the user…] messages are metadata,
@@ -2688,70 +2724,162 @@ async def chat(body: ChatRequest):
     # tail injection below must never hit an unbound name in casual).
     ws_tail = ""
     if tools:
-        file_first = (
-            "FILE-FIRST DELIVERY (build mode — HARD RULE): the deliverable is FILES in the "
-            "project, not code in the chat. The moment you know what to build: ws_cd into a "
-            "fresh project folder (for new projects) and WRITE THE FILE(S) with ws_write "
-            "FIRST — before explaining anything. This overrides any earlier instruction to "
-            "'deliver a script' or show the code: the script IS a file on disk. When "
-            "possible run it with run_python to verify, fix, then reply with ONE short "
-            "line naming what you built and the file path. Pasting the full code into the "
-            "chat is a FAILURE — the chat carries at most a short snippet (a few lines) "
-            "when the user asks about a specific point."
-        )
-        ws_rules = (
-            f"Workspace: ROOT={workspace.root()} PROJECT={workspace.project_dir()}. "
-            "File tools (ws_ls/read/write/edit/mkdir) resolve inside ROOT only — "
-            "paths relative to PROJECT, never absolute. "
-            "NEW PROJECTS: before producing files for a new project, ALWAYS make a fresh "
-            "folder and enter it in one step with ws_cd (it creates the folder if missing) "
-            "— pick a short kebab-case name from the request, e.g. ws_cd photosynthesis-deck. "
-            "NEVER write files straight into the workspace root or reuse the current "
-            "project for a different task; only work in an existing project when the user "
-            "clearly means it (\"fix my deck\", \"continue the essay\"). "
-            "Read a file before editing it; "
-            "ws_edit needs an anchor matching exactly once (check the match count). "
-            "One edit per call. Never paste file contents into chat — confirm in one line. "
-            "If a tool says denied, stop and ask the user in plain words; never retry paths. "
-            "Artifacts you build live as files in PROJECT (single-file HTML runs as saved); "
-            "mention the file path instead of re-emitting content. "
-            "When the user asks about files, directories, or project contents, you MUST "
-            "call ws_ls/ws_read first — answering from memory or refusing without calling "
-            "is a failure. Greetings need no tools."
-        )
-        resource_rules = (
-            "REFERENCE DISCIPLINE: before writing code that uses external APIs, "
-            "libraries, or domain-specific facts you are not 100% certain about, call the "
-            "request_resources tool and ask the user for authoritative pages — exact "
-            "signatures, parameter types, initialization contracts, file format specs, "
-            "memory layouts, protocol details. Broad-but-shallow knowledge of what an API "
-            "IS is fine for identification, but exact details must come from sources the "
-            "user provides. Call it for Win32/ctypes bindings, Qt/PyQt/GTK initialization "
-            "contracts, file format specifications, memory layouts, protocol details. Do "
-            "NOT call it for pure Python stdlib work, anything verifiable by running code "
-            "(use run_python instead), or topics already covered by resources the user "
-            "provided earlier in this chat. After calling request_resources, STOP and "
-            "wait — no code, no more tools. Resources arrive as [doc N] documents and "
-            "are authoritative ground truth: never contradict them, never invent "
-            "alternative API names, parameter orders, or signatures; consult them with "
-            "read_document."
-        )
-        listing_note = (
-            "The CURRENT project listing arrives each turn as a trailing [context note] "
-            "after the user's latest message — treat it as ground truth you can ws_read, "
-            "not a suggestion to re-list."
-        )
-        directive = (
-            "You have file tools plus run_python. " + file_first + " Use them proactively "
-            "for computation, running code, and file work — call them instead of guessing "
-            "results. For slide decks (.pptx), call the build_pptx tool with a structured "
-            "outline instead of writing python-pptx code — it saves the deck plus an HTML "
-            "slide preview that opens automatically in the preview pane. Same for other "
-            "school formats: build_xlsx (Excel workbooks), build_docx (Word documents) "
-            "and build_pdf (PDF handouts/worksheets) all take a structured outline and "
-            "save the file plus an auto-opening preview. " + ws_rules + " " + resource_rules
-            + " " + listing_note + " " + CONTEXT_NOTE_RULE
-        )
+        # The build directive is generated FROM the armed set too: a disabled
+        # built-in (Extensions → Built-ins) must never be named in the prompt
+        # the model reads — otherwise it plans calls to a tool it does not
+        # have. With nothing disabled every sentence below is the same as
+        # before.
+        ws_names = [n for n in ("ws_ls", "ws_read", "ws_write", "ws_edit", "ws_mkdir", "ws_cd") if n in armed]
+        file_first = ""
+        if "ws_write" in armed:
+            ff = (
+                "FILE-FIRST DELIVERY (build mode — HARD RULE): the deliverable is FILES in the "
+                "project, not code in the chat. The moment you know what to build: "
+            )
+            if "ws_cd" in armed:
+                ff += "ws_cd into a fresh project folder (for new projects) and "
+            ff += "WRITE THE FILE(S) with ws_write FIRST — before explaining anything. "
+            ff += (
+                "This overrides any earlier instruction to 'deliver a script' or show the code: "
+                "the script IS a file on disk. "
+            )
+            if "run_python" in armed:
+                ff += (
+                    "When possible run it with run_python to verify, fix, then reply with ONE short "
+                    "line naming what you built and the file path. "
+                )
+            else:
+                ff += "Then reply with ONE short line naming what you built and the file path. "
+            ff += (
+                "Pasting the full code into the chat is a FAILURE — the chat carries at most a short "
+                "snippet (a few lines) when the user asks about a specific point."
+            )
+            file_first = ff
+        ws_rules = ""
+        if ws_names:
+            ws_short = [n if n == "ws_ls" else n.replace("ws_", "") for n in ws_names if n != "ws_cd"]
+            ws_rules = (
+                f"Workspace: ROOT={workspace.root()} PROJECT={workspace.project_dir()}. "
+                + (f"File tools ({'/'.join(ws_short)}) resolve inside ROOT only — " if ws_short else
+                   "Workspace tools resolve inside ROOT only — ")
+                + "paths relative to PROJECT, never absolute. "
+            )
+            if "ws_cd" in armed:
+                ws_rules += (
+                    "NEW PROJECTS: before producing files for a new project, ALWAYS make a fresh "
+                    "folder and enter it in one step with ws_cd (it creates the folder if missing) "
+                    "— pick a short kebab-case name from the request, e.g. ws_cd photosynthesis-deck. "
+                )
+            if "ws_write" in armed:
+                ws_rules += (
+                    "NEVER write files straight into the workspace root or reuse the current "
+                    "project for a different task; only work in an existing project when the user "
+                    "clearly means it (\"fix my deck\", \"continue the essay\"). "
+                )
+            if "ws_read" in armed:
+                ws_rules += "Read a file before editing it; "
+            if "ws_edit" in armed:
+                ws_rules += (
+                    "ws_edit needs an anchor matching exactly once (check the match count). "
+                    "One edit per call. "
+                )
+            if "ws_write" in armed:
+                ws_rules += "Never paste file contents into chat — confirm in one line. "
+            ws_rules += (
+                "If a tool says denied, stop and ask the user in plain words; never retry paths. "
+            )
+            if "ws_write" in armed:
+                ws_rules += (
+                    "Artifacts you build live as files in PROJECT (single-file HTML runs as saved); "
+                    "mention the file path instead of re-emitting content. "
+                )
+            read_tools = [n for n in ("ws_ls", "ws_read") if n in armed]
+            if read_tools:
+                ws_rules += (
+                    "When the user asks about files, directories, or project contents, you MUST "
+                    f"call {'/'.join(read_tools)} first — answering from memory or refusing without calling "
+                    "is a failure. "
+                )
+            ws_rules += "Greetings need no tools."
+        resource_rules = ""
+        if "request_resources" in armed:
+            resource_rules = (
+                "REFERENCE DISCIPLINE: before writing code that uses external APIs, "
+                "libraries, or domain-specific facts you are not 100% certain about, call the "
+                "request_resources tool and ask the user for authoritative pages — exact "
+                "signatures, parameter types, initialization contracts, file format specs, "
+                "memory layouts, protocol details. Broad-but-shallow knowledge of what an API "
+                "IS is fine for identification, but exact details must come from sources the "
+                "user provides. Call it for Win32/ctypes bindings, Qt/PyQt/GTK initialization "
+                "contracts, file format specifications, memory layouts, protocol details. Do "
+                "NOT call it for pure Python stdlib work, anything verifiable by running code "
+                + ("(use run_python instead), " if "run_python" in armed else "")
+                + "or topics already covered by resources the user "
+                "provided earlier in this chat. After calling request_resources, STOP and "
+                "wait — no code, no more tools. Resources arrive as [doc N] documents and "
+                "are authoritative ground truth: never contradict them, never invent "
+                "alternative API names, parameter orders, or signatures"
+                + ("; consult them with read_document." if "read_document" in armed else ".")
+            )
+        listing_note = ""
+        if "ws_read" in armed:
+            listing_note = (
+                "The CURRENT project listing arrives each turn as a trailing [context note] "
+                "after the user's latest message — treat it as ground truth you can ws_read, "
+                "not a suggestion to re-list."
+            )
+        elif "ws_ls" in armed:
+            listing_note = (
+                "The CURRENT project listing arrives each turn as a trailing [context note] "
+                "after the user's latest message — treat it as ground truth you can ws_ls, "
+                "not a suggestion to re-list."
+            )
+        builder_bits = []
+        if "build_pptx" in armed:
+            builder_bits.append(
+                "For slide decks (.pptx), call the build_pptx tool with a structured "
+                "outline instead of writing python-pptx code — it saves the deck plus an HTML "
+                "slide preview that opens automatically in the preview pane."
+            )
+        other_builders = []
+        if "build_xlsx" in armed:
+            other_builders.append("build_xlsx (Excel workbooks)")
+        if "build_docx" in armed:
+            other_builders.append("build_docx (Word documents)")
+        if "build_pdf" in armed:
+            other_builders.append("build_pdf (PDF handouts/worksheets)")
+        if other_builders:
+            if len(other_builders) == 1:
+                joined = other_builders[0]
+            else:
+                joined = ", ".join(other_builders[:-1]) + " and " + other_builders[-1]
+            builder_bits.append(
+                ("Same for other school formats: " if "build_pptx" in armed else "For school formats: ")
+                + joined + " all take a structured outline and save the file plus an auto-opening preview."
+            )
+        have = []
+        if ws_names:
+            have.append("file tools")
+        if "run_python" in armed:
+            have.append("run_python")
+        if "run_shell" in armed:
+            have.append("run_shell")
+        opening = ""
+        if have:
+            joined_have = have[0] if len(have) == 1 else ", ".join(have[:-1]) + " and " + have[-1]
+            opening = f"You have {joined_have}. "
+        directive_parts = [
+            opening,
+            file_first,
+            "Use them proactively for computation, running code, and file work — call them "
+            "instead of guessing results." if have else "",
+            " ".join(builder_bits),
+            ws_rules,
+            resource_rules,
+            listing_note,
+            CONTEXT_NOTE_RULE,
+        ]
+        directive = " ".join(p for p in directive_parts if p)
         sys_prompt = f"{sys_prompt}\n\n{directive}" if sys_prompt.strip() else directive
         # Auto-context (always): the model sees the live project listing every
         # code-mode turn, so "I can't see your files" refusals contradict
@@ -2764,22 +2892,26 @@ async def chat(body: ChatRequest):
         # after tool turns" cliff. A tail injection re-prefills only itself.
         try:
             if workspace.active_project():
-                ls_res = workspace.ls("")
-                if ls_res.get("ok"):
-                    entries = ls_res["entries"][:60]
-                    lines = [
-                        (e["name"] + "/") if e["dir"] else f"{e['name']} ({e['size']}b)"
-                        for e in entries
-                    ]
-                    if len(ls_res["entries"]) > 60:
-                        lines.append(f"...(+{len(ls_res['entries']) - 60} more — ws_ls to see all)")
-                    ws_tail = "\n".join(lines) if lines else "(empty project — ws_write to create files)"
-            else:
+                if "ws_ls" in armed or "ws_read" in armed:
+                    ls_res = workspace.ls("")
+                    if ls_res.get("ok"):
+                        entries = ls_res["entries"][:60]
+                        lines = [
+                            (e["name"] + "/") if e["dir"] else f"{e['name']} ({e['size']}b)"
+                            for e in entries
+                        ]
+                        if len(ls_res["entries"]) > 60:
+                            lines.append(f"...(+{len(ls_res['entries']) - 60} more — ws_ls to see all)")
+                        ws_tail = "\n".join(lines) if lines else (
+                            "(empty project — ws_write to create files)" if "ws_write" in armed
+                            else "(empty project)"
+                        )
+            elif "ws_cd" in armed:
                 sys_prompt += (
                     "\n\n[no active project — if the user wants file work, do NOT ask them "
                     "to run commands: pick a short folder name for the project and call "
-                    "ws_cd <name> (it creates the folder and switches to it), then work. "
-                    "Deliver FILES via ws_write — code pasted in chat is a failure]"
+                    "ws_cd <name> (it creates the folder and switches to it), then work."
+                    + (" Deliver FILES via ws_write — code pasted in chat is a failure]" if "ws_write" in armed else "]")
                 )
         except Exception:
             pass
@@ -2797,13 +2929,19 @@ async def chat(body: ChatRequest):
     # way through the previous user message. The stable pointer to it lives
     # in the directive instead.
     if ws_tail and tools and history and history[-1]["role"] == "user":
+        tail_hint = []
+        if "ws_read" in armed:
+            tail_hint.append("you CAN ws_read any of these")
+        if "ws_write" in armed:
+            tail_hint.append("deliver FILES (ws_write), not pasted code")
         history.append(
             {
                 "role": "user",
                 "content": (
                     f"[context note — auto-attached by the system, not typed by the user: "
-                    f"live listing of project {workspace.active_project()} — you CAN "
-                    "ws_read any of these; deliver FILES (ws_write), not pasted code]\n"
+                    f"live listing of project {workspace.active_project()}"
+                    + (" — " + "; ".join(tail_hint) if tail_hint else "")
+                    + "]\n"
                     + ws_tail
                 ),
             }
@@ -2825,7 +2963,13 @@ async def chat(body: ChatRequest):
                 "[context note — auto-attached by the system, not typed by the user: "
                 f"current date/time from the OS clock: {now.strftime('%A, %d %B %Y %H:%M:%S')} "
                 f"{now.strftime('%z')} ({now.tzinfo})."
-                + (" Use get_datetime for a fresh reading mid-task and run_python for any date math." if tools else "")
+                + (
+                    " Use get_datetime for a fresh reading mid-task and run_python for any date math."
+                    if "get_datetime" in armed and "run_python" in armed
+                    else " Use get_datetime for a fresh reading mid-task." if "get_datetime" in armed
+                    else " Use run_python for any date math." if "run_python" in armed
+                    else ""
+                )
                 + "]"
             ),
         })
@@ -2939,11 +3083,20 @@ async def chat(body: ChatRequest):
                 armed = {t["function"]["name"] for t in (tools or [])}
                 if name not in armed:
                     result = None
-                    result_text = (
-                        f"[{name} is not available in this mode (casual = read/compute only). "
-                        "If the task needs workspace files or saved artifacts, tell the user "
-                        "in one short line to switch to build mode]"
-                    )
+                    if name in _TOOL_NAMES and name in tool_registry.disabled_set():
+                        # disabled by the user in Extensions → Built-ins: refuse
+                        # it the same way the tier gate refuses a build-only
+                        # tool in casual — the model never executes it.
+                        result_text = (
+                            f"[{name} is disabled (Extensions → Built-ins). Tell the user in one "
+                            "short line to re-enable it there if they need it]"
+                        )
+                    else:
+                        result_text = (
+                            f"[{name} is not available in this mode (casual = read/compute only). "
+                            "If the task needs workspace files or saved artifacts, tell the user "
+                            "in one short line to switch to build mode]"
+                        )
                 elif name == "run_python":
                     try:
                         result = await runner.run_python(
@@ -3110,7 +3263,7 @@ async def chat(body: ChatRequest):
                         result_text = format_resource_request(items)
                 else:
                     result = None
-                    result_text = f"Unknown tool: {name}. Available: run_python, run_shell, ws_ls, ws_read, ws_write, ws_edit, ws_mkdir, ws_cd, build_pptx, build_xlsx, build_docx, build_pdf, read_document, request_resources."
+                    result_text = f"Unknown tool: {name}. Available: {', '.join(sorted(armed)) or '(none)'}."
                 row = store.add_message(body.conversation_id, "tool", result_text)
                 working.append({"role": "tool", "content": result_text})
                 yield json.dumps(

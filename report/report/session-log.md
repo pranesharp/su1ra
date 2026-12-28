@@ -2716,3 +2716,105 @@ Commits on top of the 2026-12-19 session:
   feature toggles + first-class Unsloth / LM Studio profiles still fplan-only;
   Qwen4 Engram sidecar file (`.gguf_file`) not detected — only in-header
   `per_layer_token_embd` / `qwen4*` arch is checked.
+
+
+# Su1ra work session — 2026-12-28 (Extensions manager Phase 0 — built-ins)
+
+Uncommitted working-tree changes (user asked to leave them uncommitted).
+
+- **`backend/tool_registry.py` (new)** — the built-in tool registry table
+  (`TOOL_REGISTRY`: id, kind tool|rail, tier everywhere|build|rail, modes,
+  can_disable, description) for all 17 tools + 5 safety rails
+  (workspace_boundary, no_delete_rule, tier_gate, ssrf_guard, sandbox_default —
+  `can_disable=False`). Helpers: `everywhere_ids()` (the ONE tier table —
+  `main._EVERYWHERE` now derives from it), `disabled_list()`, `disabled_set()`,
+  `set_disabled()` (validates; unknown ids / rails / non-lists → ValueError),
+  `filter_tools()`, `armed_tools(code_mode, TOOLS, EVERYWHERE_TOOLS)`,
+  `public()`. Setting key `disabled_tools` = JSON array of tool ids; empty =
+  today's behavior exactly. `TOOLS` / `EVERYWHERE_TOOLS` / `_TOOL_NAMES` shapes
+  in main.py unchanged.
+- **`backend/main.py`** — `SettingsUpdate.disabled_tools: list | None`; GET
+  `/api/settings` returns `disabled_tools`; PATCH validates via
+  `tool_registry.set_disabled` (422 on unknown/rail/non-list); new
+  `GET /api/extensions/builtins` → `{builtins: [...with disabled flag],
+  disabled: [...]}`. Chat handler arms
+  `tool_registry.armed_tools(body.code_mode, TOOLS, EVERYWHERE_TOOLS) or None`.
+  Prompt guidance derives from the SAME armed set in BOTH modes: casual
+  guidance names only armed compute/web/doc/datetime tools and drops the
+  "call web_search FIRST" / "RUN IT" lines when those tools are off; the build
+  directive emits FILE-FIRST only with ws_write, ws_rules sentences per armed
+  ws_* tool, REFERENCE DISCIPLINE only with request_resources, builder
+  paragraph only for armed builders, listing_note / listing tail / no-active-
+  project note / clock-tail hints all conditional. With nothing disabled the
+  text is unchanged. Tier gate: a disabled tool called anyway gets
+  `[<name> is disabled (Extensions → Built-ins)…]` and is NOT executed; the
+  casual mode refusal for build-only tools is unchanged. Unknown-tool fallback
+  lists the armed names.
+- **`frontend/src/components/ExtensionsModal.jsx` (new)** — modal with four
+  tabs: built-ins (live), tools / mcp / skills (placeholders for Phases 1-3).
+  Built-ins fetches `/api/extensions/builtins`, groups tools by tier
+  (casual+build read/compute, build-only workspace+builders) with a checkbox
+  per tool (immediate PATCH `disabled_tools` via App's `saveSettings`, optimistic
+  + revert on error, `// autosaved` state), plus the locked "always on —
+  safety rails" list. Escape / backdrop closes.
+- **`frontend/src/App.jsx`** — imports ExtensionsModal; `/ext` command (COMMANDS
+  + handler, boot-gated like `/settings`); `extensionsOpen` state; `saveSettings`
+  accepts `disabledTools` → `disabled_tools`; SettingsModal gets
+  `onOpenExtensions`; ExtensionsModal rendered with `onSave={saveSettings}`.
+- **`frontend/src/components/SettingsModal.jsx`** — `[ extensions ]` button in
+  the header (closes Settings, opens Extensions).
+- **`frontend/src/index.css`** — `.modal-ext`, `.ext-tabs/.ext-tab`,
+  `.ext-section`, `.ext-row` (+ `.off`/`.locked`), `.ext-body/.ext-name/
+  .ext-tier/.ext-desc/.ext-lock`; `.modal .ext-row input[type="checkbox"]`
+  override for the `.modal input { width: 100% }` gotcha.
+- **`report/report/repro-extensions-builtins.py` (new)** — 46 checks, ALL PASS:
+  registry integrity (covers TOOLS, tier table == EVERYWHERE_TOOLS, rails
+  locked, descriptions), settings round-trip + 422s (unknown, rail, non-list),
+  chat filter + guidance in casual and build (disabled tools not offered and
+  not named; remaining tools still named; FILE-FIRST dropped with ws_write;
+  REFERENCE DISCIPLINE dropped with request_resources; clock tail drops
+  get_datetime), tier gate refusal (disabled web_search / build_pptx not
+  executed; ws_write in casual still mode-refused), builtins endpoint flags.
+- **Verification run (2026-12-28):**
+  - `repro-extensions-builtins.py` — ALL CHECKS PASSED (46).
+  - `repro-tool-loop.py` — ALL 10 tool cases completed the loop.
+  - `repro-context-note.py` — ALL PASS.
+  - `repro-engines-adapter.py`, `repro-engines-commands.py` — ALL PASS.
+  - `repro-casual-tools.py` — 2 pre-existing FAILs (`sandbox actually on` /
+    `sandbox metadata reports mode`: Windows reports `wsl`, harness expects
+    `on`; containment checks pass).
+  - `repro-mode-prompts.py` — 4 pre-existing FAILs (casual now always carries
+    CONTEXT_NOTE_RULE; harness asserts exact equality).
+  - `repro-resource-cart.py` — pre-existing harness error (stub lacks
+    `max_tokens` kwarg).
+  - `cd frontend && npm run build` — OK (dist rebuilt).
+- **NOT verified:** live click-through of the Extensions modal — the browser
+  tool's auto-mode gate refused the click/press/execute calls (3 in a row) on
+  the local test server (:8011; :8000 was already held by the user's running
+  app, untouched). Backend API + build are verified; the modal's visual render
+  is not.
+- **Layout fixes (2026-12-28, after a click-through on a headless Edge via CDP
+  at 1280x820 and 760x560):**
+  - `ExtensionsModal.jsx` — header + `.ext-tabs` wrapped in `.ext-sticky`;
+    body wrapped in `.ext-content`. `index.css` — `.modal-ext { padding: 0 }`,
+    `.ext-sticky { position: sticky; top: 0; z-index: 2; background:
+    var(--surface); padding: 20px 22px 0 }`, `.ext-content { padding: 0 22px
+    20px }`. (A negative-margin sticky inside `.modal`'s padding pins 20px low
+    — the sticky element is clamped to its containing block's content box —
+    and leaves a 20px strip where the list shows through; dropping the modal's
+    padding fixes both.) Verified: at both viewports the bar stays at modal
+    top+1, spans the full scrollport width, and covers the scrolled list.
+  - Toggle confirmation `{msg}` moved from the bottom of the built-ins tab to
+    directly under the intro note (`.ext-msg`, accent color); same text and
+    save behavior.
+  - `SettingsModal.jsx` header: `flex-wrap: wrap` + `gap: 8` on the header row
+    and the right-hand group, `white-space: nowrap` on `// autosaved` — at
+    420px the buttons drop to a second row cleanly, no overlap/overflow.
+  - Re-verified: checkboxes 13x13, tabs switch, Escape/backdrop close, no
+    horizontal overflow, no JS exceptions/console errors. Leftover :8011 test
+    backend and temp APPDATA folders removed; :8000 untouched.
+- **Left for later phases:** custom tools (Phase 1), MCP client (Phase 2),
+  skills packs + `/skill` (Phase 3), import/export + per-chat scoping +
+  approval prompts (Phase 4); non-tool feature toggles (auto-context listing
+  note, auto-title, sysmon, /web pane, editor pane, update check) not added.
+  Windows installer NOT rebuilt.

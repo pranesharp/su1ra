@@ -5,6 +5,7 @@ import ChatView, { splitThinking } from './components/ChatView.jsx'
 import Composer from './components/Composer.jsx'
 import Logo from './components/Logo.jsx'
 import SettingsModal from './components/SettingsModal.jsx'
+import ExtensionsModal from './components/ExtensionsModal.jsx'
 import ModelHub from './components/ModelHub.jsx'
 import EditorPane from './components/EditorPane.jsx'
 import TermPane from './components/TermPane.jsx'
@@ -21,6 +22,7 @@ const COMMANDS = [
   { cmd: '/delchat', desc: 'delete a chat — /delchat <n|id>, or /delchat all to wipe all history' },
   { cmd: '/clear', desc: 'clear the current chat (messages only, keeps the chat + settings)' },
   { cmd: '/settings', desc: 'open settings' },
+  { cmd: '/ext', desc: 'extensions manager — toggle built-in tools off (Tools / MCP / Skills tabs are placeholders for now)' },
   { cmd: '/eject', desc: 'shut down the ollama server instantly' },
   { cmd: '/connect', desc: 'start / reconnect the ollama server' },
   { cmd: '/term', desc: 'your own shell in the side pane (user-only — never the model\'s)' },
@@ -128,6 +130,7 @@ export default function App() {
   const [selectedModel, setSelectedModel] = useState('')
   const [streaming, setStreaming] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [extensionsOpen, setExtensionsOpen] = useState(false)
   const [modelHubOpen, setModelHubOpen] = useState(false)
   // First paint uses the theme the backend stamped into index.html
   // (window.__SU1RA_THEME__) — no flash of the hardcoded defaults.
@@ -1066,6 +1069,16 @@ export default function App() {
       }
       pushSystem(`${echo}`)
       setSettingsOpen(true)
+      return
+    }
+
+    if (cmd === '/ext') {
+      if (!bootedRef.current) {
+        pushSystem(`${echo}\n\n// still starting — try /ext again in a moment`)
+        return
+      }
+      pushSystem(`${echo}`)
+      setExtensionsOpen(true)
       return
     }
 
@@ -2014,7 +2027,7 @@ export default function App() {
     if (updated) setConversations((prev) => prev.map((c) => (c.id === activeId ? updated : c)))
   }
 
-  async function saveSettings({ ollamaUrl, systemPrompt, systemPromptScope, temperature, contextLength, accent: newAccent, sandboxTools: sandboxPref, sandboxBackend: sandboxBackendPref, loadoutCasualModel, loadoutCodeModel, loadoutCasualCtx, loadoutCodeCtx, loadoutCasualThink, loadoutCodeThink, bgBrightness: newBrightness, bgContrast: newContrast, engine: newEngine, engineVulkan: vulkanPref, engineIgpu: igpuPref, workspaceRoot, activeProject, provider: newProvider, compatBaseUrl: newCompatUrl, compatApiKey: newCompatKey, compatMaxTokens: newCompatMax, launchProfiles: launchProfilesPref, launchLlamacppMmproj, launchLlamacppMtp, launchLlamacppEngram, launchFlags: launchFlagsPref, websearchApi: newWsApi, websearchSearxngUrl: newSearxUrl, websearchBraveKey: newBraveKey }) {
+  async function saveSettings({ ollamaUrl, systemPrompt, systemPromptScope, temperature, contextLength, accent: newAccent, sandboxTools: sandboxPref, sandboxBackend: sandboxBackendPref, loadoutCasualModel, loadoutCodeModel, loadoutCasualCtx, loadoutCodeCtx, loadoutCasualThink, loadoutCodeThink, bgBrightness: newBrightness, bgContrast: newContrast, engine: newEngine, engineVulkan: vulkanPref, engineIgpu: igpuPref, workspaceRoot, activeProject, provider: newProvider, compatBaseUrl: newCompatUrl, compatApiKey: newCompatKey, compatMaxTokens: newCompatMax, launchProfiles: launchProfilesPref, disabledTools, launchLlamacppMmproj, launchLlamacppMtp, launchLlamacppEngram, launchFlags: launchFlagsPref, websearchApi: newWsApi, websearchSearxngUrl: newSearxUrl, websearchBraveKey: newBraveKey }) {
     // Autosaved on every change (no Save button) — stay open, skip invalid
     // mid-typing values instead of failing the whole patch.
     const url = (ollamaUrl || '').trim()
@@ -2057,6 +2070,7 @@ export default function App() {
       ...(newCompatKey ? { compat_api_key: newCompatKey } : {}),
       ...(newCompatMax === undefined || Number.isNaN(newCompatMax) ? {} : { compat_max_tokens: newCompatMax }),
       ...(launchProfilesPref === undefined ? {} : { launch_profiles: launchProfilesPref }),
+      ...(disabledTools === undefined ? {} : { disabled_tools: disabledTools }),
       ...(launchLlamacppMmproj === undefined ? {} : { launch_llamacpp_mmproj: launchLlamacppMmproj }),
       ...(launchLlamacppMtp === undefined ? {} : { launch_llamacpp_mtp: launchLlamacppMtp }),
       ...(launchLlamacppEngram === undefined ? {} : { launch_llamacpp_engram: launchLlamacppEngram }),
@@ -2381,7 +2395,14 @@ export default function App() {
             onSave={saveSettings}
             onClose={() => setSettingsOpen(false)}
             onOpenModels={() => { setSettingsOpen(false); setModelHubOpen(true) }}
+            onOpenExtensions={() => { setSettingsOpen(false); setExtensionsOpen(true) }}
           />
+      )}
+      {extensionsOpen && (
+        <ExtensionsModal
+          onClose={() => setExtensionsOpen(false)}
+          onSave={saveSettings}
+        />
       )}
       {modelHubOpen && (
         <ModelHub

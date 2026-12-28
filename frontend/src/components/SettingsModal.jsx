@@ -165,7 +165,7 @@ function ModelSelect({ label, value, onChange, models }) {
   )
 }
 
-export default function SettingsModal({ status, conversation, accent, sandboxTools, sandboxBackend, model, models, loadout, view, onViewChange, bgBrightness, bgContrast, engine, engineVulkan, engineIgpu, provider, compatBaseUrl, compatApiKeySet, compatMaxTokens, launchProfiles, llamacppAux, launchFlags, onLaunched, workspace, defaultSystemPrompt, defaultSystemPromptCasual, mode, onSave, onClose, onOpenModels, onServerChanged, onLaunchServer, websearchApi, websearchSearxngUrl, websearchBraveKeySet }) {
+export default function SettingsModal({ status, conversation, accent, sandboxTools, sandboxBackend, model, models, loadout, view, onViewChange, bgBrightness, bgContrast, engine, engineVulkan, engineIgpu, provider, compatBaseUrl, compatApiKeySet, compatMaxTokens, launchProfiles, llamacppAux, launchFlags, onLaunched, workspace, defaultSystemPrompt, defaultSystemPromptCasual, mode, onSave, onClose, onOpenModels, onOpenExtensions, onServerChanged, onLaunchServer, websearchApi, websearchSearxngUrl, websearchBraveKeySet }) {
   const [ollamaUrl, setOllamaUrl] = useState(status?.url || 'http://localhost:11434')
   // which SERVER su1ra talks to (ollama native | any OpenAI-compatible /v1).
   // NOT the `engine` prop below — that stays the ollama DEVICE selector.
@@ -598,12 +598,15 @@ export default function SettingsModal({ status, conversation, accent, sandboxToo
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className={`modal ${view === 'split' ? 'modal-split' : 'modal-list'}`} onClick={(e) => e.stopPropagation()}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
           <h2 style={{ margin: 0 }}>Settings</h2>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span className="prompt-note" style={{ margin: 0 }}>
-              {saveState === 'saving' ? '// saving…' : saveState === 'error' ? '// save failed — retrying' : '// autosaved'}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+            <span className="prompt-note" style={{ margin: 0, whiteSpace: 'nowrap' }}>
+              {saveState === 'saving' ? '// saving...' : saveState === 'error' ? '// save failed — retrying' : '// autosaved'}
             </span>
+            {onOpenExtensions && (
+              <button className="btn-ghost" onClick={onOpenExtensions}>[ extensions ]</button>
+            )}
             <button className="btn-ghost" onClick={onClose}>[ close ]</button>
           </div>
         </div>

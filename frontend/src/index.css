@@ -2263,6 +2263,133 @@ button {
   width: min(780px, 96vw);
 }
 
+/* ---------- Extensions manager ---------- */
+
+.modal-ext {
+  width: min(640px, 94vw);
+  padding: 0;
+}
+
+/* header + tabs pin to the top of the scrolling modal; the modal drops its
+   own padding so the sticky bar spans the full width and covers the list. */
+.ext-sticky {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--surface);
+  padding: 20px 22px 0;
+}
+
+.ext-content {
+  padding: 0 22px 20px;
+}
+
+.ext-tabs {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 12px 0 0;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.ext-msg {
+  color: var(--accent-bright);
+}
+
+.ext-tab {
+  font-size: 12.5px;
+  color: var(--faint);
+  padding: 3px 6px;
+  border-radius: 3px;
+}
+
+.ext-tab:hover {
+  color: var(--accent-bright);
+}
+
+.ext-tab.on {
+  color: var(--accent-bright);
+  background: var(--accent-soft);
+}
+
+.ext-section {
+  font-size: 11.5px;
+  color: var(--accent);
+  margin: 16px 0 6px;
+  letter-spacing: 0.3px;
+}
+
+.ext-section::before {
+  content: '// ';
+  color: var(--faint);
+}
+
+.modal label.ext-row,
+.ext-row {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  margin-top: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  cursor: pointer;
+}
+
+.ext-row.off {
+  opacity: 0.55;
+}
+
+.ext-row.locked {
+  cursor: default;
+  opacity: 0.8;
+}
+
+/* .modal input { width: 100% } out-specifies single-class rules — a checkbox
+   inside the modal needs a .modal-scoped override or it stretches. */
+.modal .ext-row input[type="checkbox"] {
+  width: auto;
+  flex-shrink: 0;
+  margin-top: 2px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.ext-body {
+  min-width: 0;
+  flex: 1;
+}
+
+.ext-name {
+  font-size: 12.5px;
+  color: var(--text);
+  font-family: var(--mono);
+}
+
+.ext-tier {
+  font-size: 10.5px;
+  font-weight: normal;
+  color: var(--faint);
+  margin-left: 6px;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  padding: 0 4px;
+}
+
+.ext-desc {
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-top: 2px;
+  line-height: 1.45;
+}
+
+.ext-lock {
+  color: var(--faint);
+  font-size: 12px;
+  margin-top: 1px;
+}
+
 .view-toggle {
   display: flex;
   gap: 10px;

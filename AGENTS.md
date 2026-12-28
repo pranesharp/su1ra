@@ -22,6 +22,16 @@ report/report/session-log.md; multi-engine sections added 2026-12-19.)
   (default `~/Documents/su1ra_projects`); `safe_join` (resolve + symlinks) or deny;
   ls/read/write/edit/mkdir; **deliberately NO delete/rename tool — the model creates,
   the user deletes**
+- `backend/tool_registry.py` — built-in tool registry + `disabled_tools` setting
+  (Extensions manager Phase 0, 2026-12-28): `TOOL_REGISTRY` rows (id, kind
+  tool|rail, tier everywhere|build|rail, modes, can_disable, description);
+  `everywhere_ids()` is the ONE tier table (`main._EVERYWHERE` derives from it);
+  `disabled_list()`/`set_disabled()` (validates — unknown ids + safety rails
+  raise ValueError → 422); `armed_tools(code_mode, TOOLS, EVERYWHERE_TOOLS)` =
+  the mode's tier minus disabled; `public()` for the API. Rails
+  (workspace_boundary, no_delete_rule, tier_gate, ssrf_guard, sandbox_default)
+  are can_disable=False and rejected by validation. Empty setting = today's
+  behavior exactly.
 - `backend/runner.py` — tool-run executor (30s timeout, 2000-line/1MB caps); also owns
   the ONE python resolver `python_exe()` (main.py's editor `python_exe` is a thin
   alias) + `child_spawn_kwargs()` (CREATE_NO_WINDOW on nt) — use both for any child spawn
@@ -81,7 +91,9 @@ report/report/session-log.md; multi-engine sections added 2026-12-19.)
   mode), ModelHub (catalog), EngineIntro (first-run engine picker — 4 cards:
   Ollama / llama.cpp / LM Studio / custom server; also rendered compact in
   SettingsModal's provider panel), OllamaSetup (first-run callout + troubleshooting
-  bridge), SettingsModal (autosave), TitleBar (floating window controls — auto-hides
+  bridge), SettingsModal (autosave), ExtensionsModal (Extensions manager —
+  Built-ins tab live, Tools/MCP/Skills placeholders; reachable from Settings'
+  `[ extensions ]` button and `/ext`), TitleBar (floating window controls — auto-hides
   without js_api), theme.js
 - `frontend/src/clip.js` — clipboard helper (navigator.clipboard → textarea fallback)
 - `sysp.txt` — BUNDLED artifact-generation system prompt ("The Editorialist-Engineer").
@@ -271,6 +283,50 @@ report/report/session-log.md; multi-engine sections added 2026-12-19.)
 - Out-of-bounds ops = hard deny + the model explains in text. Approval popup is a
   parked v2 idea.
 
+## Extensions manager — Phase 0 built-ins (2026-12-28)
+
+- **Built-ins tab** (`ExtensionsModal.jsx`, reachable from Settings' `[ extensions ]`
+  button and the new `/ext` command; `/ext` is gated on boot like `/settings`).
+  Four tabs: built-ins (live), tools / mcp / skills (placeholders for Phases 1-3).
+  Built-ins lists every registry row grouped by tier (casual+build read/compute,
+  build-only workspace+builders) with a checkbox toggle, plus the locked
+  "always on — safety rails" list. Toggle = immediate PATCH `disabled_tools`
+  (optimistic UI, reverts + `// save failed` on error; `// autosaved` state).
+- **Registry** (`backend/tool_registry.py`): the metadata table for the 17 built-in
+  tools + 5 rails. `main.py` keeps `TOOLS` (definitions) and the same
+  `EVERYWHERE_TOOLS` / `_TOOL_NAMES` shapes; `_EVERYWHERE` now derives from
+  `tool_registry.everywhere_ids()` (single tier source). `can_disable=False` on
+  the rails — `set_disabled` rejects them (422), as it does unknown ids and
+  non-lists.
+- **Setting**: `disabled_tools` = JSON array of tool ids (store key of the same
+  name). GET `/api/settings` returns the list; PATCH accepts it (validated);
+  `GET /api/extensions/builtins` returns `{builtins: [...with disabled flag],
+  disabled: [...]}` for the modal.
+- **Filter**: the chat handler arms `tool_registry.armed_tools(body.code_mode,
+  TOOLS, EVERYWHERE_TOOLS) or None` — the mode's tier minus disabled. Empty
+  result → `tools = None` (no tools array, no guidance).
+- **Prompt guidance derives from the SAME armed set** (both modes): casual
+  guidance names only armed compute/web/doc/datetime tools and drops the
+  "call web_search FIRST" / "RUN IT" lines when those tools are off; the build
+  directive only emits FILE-FIRST (needs ws_write), ws_rules sentences for the
+  armed ws_* tools, REFERENCE DISCIPLINE (needs request_resources), the builder
+  paragraph for armed builders, listing_note (ws_read/ws_ls), the no-active-
+  project note (ws_cd), the listing tail hint, and the clock-tail get_datetime/
+  run_python hint. With nothing disabled the text is the same as before.
+- **Tier gate**: a model calling a disabled tool gets
+  `[<name> is disabled (Extensions → Built-ins)…]` (not executed); the casual
+  mode refusal is unchanged for build-only tools. The unknown-tool fallback
+  lists the armed names instead of a hardcoded list.
+- **NOT disableable** (rails, locked in UI + 422 in API): workspace boundary,
+  no-delete rule, tier gate, SSRF guard, sandbox default.
+- **Not in Phase 0 (later phases):** custom tools (Phase 1), MCP client
+  (Phase 2), skills packs + `/skill` (Phase 3), import/export + per-chat scoping
+  + approval prompts (Phase 4), and the non-tool feature toggles (auto-context
+  listing note, auto-title, sysmon, /web pane, editor pane, update check).
+- Harness: `report/report/repro-extensions-builtins.py` (46 checks: registry
+  integrity, settings round-trip + 422s, filter + guidance in both modes, tier
+  gate refusal, builtins endpoint).
+
 ## /web browser pane (right split pane)
 
 - `/web <url|query>` opens a lightweight browser in the right pane (ArtifactPane
@@ -458,7 +514,7 @@ wipes everything) · /clear (current chat messages only, chat + settings kept) �
 /newchat · /build (toggle; `<msg>` one-shot; /code hidden alias) · /casual · /modes · /mkdir · /cd ·
 /think (bare = the ladder menu; `off|low|med|high|ultra|auto`, this chat, persisted) ·
 /rename <title> (names the current chat; freezes it against auto-title) ·
-/settings · /stats · /logsave [md|json|txt] · /editor (/ide alias) · /eject · /connect · /web <url|query>
+/settings · /ext (Extensions manager) · /stats · /logsave [md|json|txt] · /editor (/ide alias) · /eject · /connect · /web <url|query>
 
 ## Editor pane (2026-10-15 — renamed from /ide, general-purpose)
 
@@ -625,6 +681,14 @@ wipes everything) · /clear (current chat messages only, chat + settings kept) �
   heuristic; build mode (`body.code_mode`) sends the full toolset regardless
   (a chatty model answering the probe in text was marked toolless and got no
   tools array). `ollama_native` honors `/caps tools on|off` overrides.
+- **Extensions manager Phase 0 — built-ins (2026-12-28):** `backend/tool_registry.py`
+  (registry + `disabled_tools` setting), chat filter + prompt guidance derived
+  from the armed set, tier gate refuses disabled tools, `GET /api/extensions/builtins`,
+  `ExtensionsModal.jsx` (Built-ins tab live; Tools/MCP/Skills placeholders) from
+  Settings' `[ extensions ]` button and `/ext`. Harness:
+  `repro-extensions-builtins.py` (46 checks, all pass). Frontend built OK; live
+  modal click-through was NOT verified (browser tool auto-mode gate refused the
+  clicks — see session-log). Phases 1-4 + non-tool feature toggles remain.
 - **Harnesses** (in `report/report/`, run with
   `XDG_DATA_HOME=$(mktemp -d) APPDATA=$(mktemp -d) .venv/Scripts/python.exe
   report/report/<name>.py` on Windows): repro-engines-{adapter,commands,launch,
@@ -632,8 +696,13 @@ wipes everything) · /clear (current chat messages only, chat + settings kept) �
   repro-context-note.py, repro-update-check.py, repro-think-levels.py,
   repro-chat-naming.py, repro-resource-cart.py, repro-split-thinking.mjs,
   repro-tool-loop.py, repro-mode-prompts.py, repro-engine-switches.py,
-  repro-editor*.py, repro-gguf-browser.py. Pre-existing failure: repro-engines-launch.py (1, stale
-  reclaim, Windows `_cmdline` stub). Pruned 2026-12-20: repro-build-cache.py
+  repro-editor*.py, repro-gguf-browser.py, repro-extensions-builtins.py.
+  Pre-existing failures (2026-12-28, unchanged by Phase 0): repro-engines-launch.py
+  (1, stale reclaim, Windows `_cmdline` stub); repro-mode-prompts.py (4 — casual
+  now always carries CONTEXT_NOTE_RULE, harness asserts exact equality);
+  repro-casual-tools.py (2 on Windows — sandbox label is `wsl`, harness expects
+  `on`; containment checks pass); repro-resource-cart.py (stale stub lacks
+  `max_tokens` kwarg). Pruned 2026-12-20: repro-build-cache.py
   (Windows harness setup failures), repro-websearch-datetime.py (stale), and
   the duplicate report/AGENTS.md.
 - **Open / unverified:** live Settings UI render of engram/mmproj/mtp/context
@@ -643,7 +712,8 @@ wipes everything) · /clear (current chat messages only, chat + settings kept) �
   / LM Studio profiles are a fplan item (not started). EngineIntro was
   click-verified in the browser (all 4 cards, install/start/connect paths) but
   its visual layout was not screenshot-verified (browser screenshot tool timed
-  out).
+  out). ExtensionsModal (Built-ins tab) is build-verified + API-verified but not
+  click-verified in a live window (browser tool gate refused clicks).
 - Machine state: Windows box, venv `.venv`, UI rebuilt, llama-server at
   `C:/llama-cpp/llama-server.exe` (build 13411). Models change often — never
   trust a stale model list.

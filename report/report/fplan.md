@@ -4,6 +4,68 @@ Living list — newest on top. Checked items move to `session-log.md` when built
 (Shared list: both human and assistant update as things get agreed.)
 
 ## Approved / queued
+- [ ] **Extensions manager (proposed 2026-12-28; Phase 0 BUILT 2026-12-28,
+      uncommitted — Phases 1-4 pending).** One new
+      `ExtensionsModal.jsx` window — reachable from Settings and a new `/ext`
+      command — instead of more fields in SettingsModal. Four tabs:
+      - **1. Tools (custom functions)** — `DATA_DIR/extensions/tools/<name>/`
+        holds `manifest.json` + a script. Manifest: name, description,
+        parameters (JSON Schema), runtime `python|shell|http`,
+        entry/command/url, timeout, modes, execution `sandbox|host`, approval
+        `never|always`. The loader merges each into the offered list as
+        `custom__<name>`. Python/shell run through the existing runner
+        (sandboxed by default); `host` is opt-in behind a red warning +
+        per-call approval; HTTP reuses the SSRF guard. Hot reload by mtime.
+      - **2. MCP servers** — `DATA_DIR/extensions/mcp.json`
+        `{name, transport: stdio|http, command/args/env | url/headers,
+        enabled, auto_start}`. New `backend/mcp.py`: JSON-RPC 2.0 client;
+        `tools/list` → OpenAI schemas named `mcp__<server>__<tool>`;
+        `tools/call` at dispatch. stdio spawned via `child_spawn_kwargs()` +
+        the pidfile/atexit kill discipline; HTTP streamable/SSE; a
+        `[ test connection ]` button; per-tool disable; cap on offered tools.
+      - **3. Skills** — `DATA_DIR/extensions/skills/<name>/SKILL.md` with
+        frontmatter (name, description, when_to_use) + optional scripts.
+        Always-on (appended after the build directive, never replacing
+        sysp.txt) or on-demand via `/skill <name>` or a `use_skill` tool.
+      - **4. Built-ins** — a registry table (id, tier, modes, can_disable,
+        description) extracted from TOOLS into `backend/tool_registry.py`;
+        toggle = a `disabled_tools` JSON setting; `chat()` filters TOOLS /
+        EVERYWHERE_TOOLS; prompt guidance derives from the filtered set.
+        Feature toggles: web_search/fetch_url, build_pptx/doc builders,
+        request_resources, get_datetime, auto-context listing note,
+        auto-title, sysmon, /web pane, editor pane, update check. NOT
+        disableable: workspace boundary, no-delete rule, tier gate, SSRF
+        guard, sandbox default.
+      - **Openness:** files, not DB rows, in `DATA_DIR/extensions/`; hot
+        reload; import/export with a trust prompt; per-mode/per-chat scoping;
+        an empty dir = today's behavior exactly.
+      - **Risks:** custom tools + stdio MCP = arbitrary code execution (trust
+        step, sandbox default, host behind approval, show the exact command);
+        prompt injection from MCP descriptions/results; context bloat (token
+        estimate per server/tool); Windows process leaks (Job Object /
+        pidfile); the frozen app's python must come from
+        `runner.python_exe()`.
+      - **Phases:** 0 — tool_registry + `disabled_tools` + filter + guidance
+        fix + Built-ins tab (~half day) — **BUILT 2026-12-28** (see
+        session-log; harness repro-extensions-builtins.py 46 checks pass;
+        modal click-through not verified — browser tool gate refused); 1 —
+        custom tools (~1-2 days); 2 — MCP client, stdio then HTTP/SSE (~2-3
+        days); 3 — skills packs + `/skill` (~1 day); 4 — import/export,
+        per-chat scoping, approval prompts (~1-2 days). Non-tool feature
+        toggles (listing note, auto-title, sysmon, /web, editor, update
+        check) still to do.
+      - **Adjacent ideas that fit the same manager:** per-tool approval
+        prompts; tool permissions/capabilities (network/workspace/host);
+        custom slash commands; custom system-prompt packs; model presets;
+        custom web-search providers; custom artifact builders; custom themes.
+      - **Grounding:** TOOLS at `backend/main.py:284`; tiers `main.py:888-889`;
+        chat picks TOOLS vs EVERYWHERE_TOOLS `main.py:2614`; dispatch chain
+        `main.py:2936-3113` with the tier gate; the build directive names
+        tools literally `main.py:2691+`; no MCP anywhere; no skills concept;
+        settings via `store.get_setting`/`set_setting` + GET/PATCH
+        `/api/settings`; `launch_profiles` is the user-defined-entries model;
+        safety rails (`safe_join`, no delete tool, `sandbox.py`, runner caps,
+        SSRF guard, `python_exe`, `child_spawn_kwargs`).
 - [ ] **Per-engine feature toggles + first-class engines (discussed 2026-12-19, NOT started).**
       Today the mmproj / mtp / engram toggles exist ONLY for llama.cpp: the
       settings keys are llama.cpp-named (`launch_llamacpp_mmproj|mtp|engram`),
