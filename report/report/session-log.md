@@ -3196,3 +3196,74 @@ uncommitted).
 - **Not verified:** no real diffusion server contacted (stub only); no
   headless browser click-through of the new button (no headless harness
   exists in the repo).
+
+# Su1ra work session — 2026-12-29 (context conservation — AGENTS.md summary + 99% fork)
+
+## Shipped this session (working tree, uncommitted)
+
+1. **`backend/context_summary.py` (new)** — the summary layer.
+   - `TEMPLATE` (Goal / Decisions / State / Files / Next / User prefs),
+     `MAX_SUMMARY_CHARS` 12000, `SUMMARY_INPUT_CHARS` 24000,
+     `SUMMARY_MAX_TOKENS` 1200.
+   - `summary_path(conversation_id, code_mode)`: build mode with an active
+     project → `<workspace_root>/<project>/AGENTS.md`; casual (and build with
+     no active project) → `DATA_DIR/summaries/<conversation_id>.md`.
+   - `read_summary` / `write_summary` (capped, `{ok, path, chars}`),
+     `inject_summary(sys_prompt, text)` (system-prompt addendum, empty text =
+     prompt unchanged), `transcript_text` (thinking stripped, tail-capped),
+     `summarize_conversation(conversation, messages, engine, model)` — one
+     non-streaming `engine.stream_chat` call with `think=False` (the
+     `one_shot_text` pattern), raises so the caller can fall back.
+2. **`backend/store.py`** — `forked_to INTEGER` column on conversations
+   (migration in `init_db`), exposed in `_conversation_dict` and accepted by
+   `update_conversation`; `fork_conversation(conversation_id, system_prompt,
+   title)` inserts the new row (same code_mode / model / provider pin /
+   temperature / context_length / think), sets the source's `forked_to`.
+3. **`save_context` tool (19th, everywhere tier, disableable)** — registry row
+   (`tool_registry.py`), TOOLS schema (`main.py`), `execute_tool` branch
+   (`agent_loop.py`): writes the summary to the resolved path, result
+   `[context saved] <path> · N chars`; empty summary rejected; disabled →
+   tier-gate refusal.
+4. **`context_warn` NDJSON event** — `agent_loop.context_usage(stats, ctx,
+   working)` = real `stats.prompt_tokens` (char/4 fallback) vs the chat's
+   `context_length` or `min(server_context, max_context)` from the capability
+   probe (then `stats.num_ctx`). `run_tool_loop` emits
+   `{context_warn: {used, limit, pct, level}}` after each completed round,
+   once per level per request, persisted turns only (sub-agents stay silent).
+   `context_warn_pct()` / `context_fork_pct()` read the settings (0.80 / 0.99).
+5. **`POST /api/conversations/{id}/fork`** — forces a fresh summary turn
+   (falls back to the stored summary, then to none), writes it, creates the
+   fork with the summary as a system-prompt addendum, no copied messages;
+   returns `{ok, conversation, forked_from, summary: {chars, path, source}}`.
+6. **Settings** `context_warn_pct` / `context_fork_pct` in SettingsUpdate +
+   GET/PATCH (validated as a pair: `0 < warn < fork <= 1`, 422 otherwise).
+7. **Prompt guidance** — casual guidance names `save_context` when armed; the
+   build directive carries the "keep AGENTS.md current" CONTEXT note (both
+   drop it when the tool is disabled).
+8. **Frontend** — `api.js` `onContextWarn` dispatch + `forkConversation(id)`;
+   `App.jsx` `ctxWarn` state + per-conversation dismissal set, banner
+   (`nudge-bar`) with `[ fork ]` / `[ dismiss ]`, `forkChat()` (fork → switch
+   to the new chat → `// forked [a] → [b]` line), `/chats` "→ forked" marker.
+
+## Verification
+- `repro-context-fork.py` (new) 76 PASS, ALL CHECKS PASSED — template/path
+  resolution, write/read/cap, inject, transcript, registry + schema + arming,
+  save_context e2e (casual file, project AGENTS.md, empty rejected, disabled
+  refusal), threshold events (warn 80% / fork 99% / none below / once per
+  level / char-4 fallback / probe window), fork route (row, addendum, no
+  messages, forked_to, stored fallback, empty chat, 404, build project file),
+  settings 422s, store migration, frontend source checks.
+- No regressions: `repro-extensions-builtins.py`, `repro-subagent.py`,
+  `repro-agent-loop.py`, `repro-diffusion.py` all ALL CHECKS PASSED (the last
+  two re-run after the rebuild against `dist/assets/index-DCpyTpom.js`).
+- `npm run build` OK (`dist/assets/index-DCpyTpom.js`).
+
+## Not verified / deferred
+- No live engine was exercised: the summary turn and the threshold events were
+  driven by a fake `stream_chat` (stats with `prompt_tokens`). Real Ollama /
+  openai_compat usage numbers were not observed this session.
+- No headless browser click-through of the banner / fork button (no headless
+  harness exists in the repo); the frontend is verified by source + bundle
+  checks only.
+- No attachment copy on fork (by design, v1); the fork's own summary file
+  starts empty (the source chat's file is what seeds it).

@@ -138,6 +138,11 @@ def init_db():
             # chat (/rename or a settings title edit); the auto-titler and the
             # first-message derive never touch it.
             conn.execute("ALTER TABLE conversations ADD COLUMN titled_manually INTEGER NOT NULL DEFAULT 0")
+        if "forked_to" not in conv_columns:
+            # context conservation: the id of the chat this one was forked into
+            # (NULL = never forked). The old chat keeps its history; /chats
+            # shows "→ forked".
+            conn.execute("ALTER TABLE conversations ADD COLUMN forked_to INTEGER")
 
         # Seed / refresh the bundled system prompt:
         # - NULL means "never set" -> insert bundled.
@@ -281,6 +286,7 @@ def _conversation_dict(row):
         "titled_manually": bool(row["titled_manually"]) if "titled_manually" in keys else False,
         "provider": row["provider"] if "provider" in keys else None,
         "provider_base_url": row["provider_base_url"] if "provider_base_url" in keys else None,
+        "forked_to": row["forked_to"] if "forked_to" in keys else None,
         "created_at": row["created_at"],
     }
 
@@ -312,7 +318,7 @@ def update_conversation(conversation_id, **fields):
     allowed = {
         k: v
         for k, v in fields.items()
-        if k in ("title", "model", "system_prompt", "temperature", "context_length", "code_mode", "titled_manually", "provider", "provider_base_url") and v is not None
+        if k in ("title", "model", "system_prompt", "temperature", "context_length", "code_mode", "titled_manually", "provider", "provider_base_url", "forked_to") and v is not None
     }
     if "think" in fields:
         allowed["think"] = normalize_think(fields["think"])
@@ -329,6 +335,40 @@ def update_conversation(conversation_id, **fields):
             (*allowed.values(), conversation_id),
         )
     return get_conversation(conversation_id)
+
+
+def fork_conversation(conversation_id, system_prompt, title=""):
+    """Fork a chat into a fresh conversation row (context conservation).
+
+    The new chat copies the source's mode, model, provider pin, temperature,
+    context_length and think; `system_prompt` is the caller's composed prompt
+    (the source's own prompt plus the AGENTS.md summary addendum — see
+    context_summary.inject_summary). No messages are copied: the summary IS
+    the hand-off. The source keeps its history and gets forked_to = new id.
+    Returns the new conversation dict, or None when the source is gone."""
+    src = get_conversation(conversation_id)
+    if not src:
+        return None
+    with _connect() as conn:
+        cursor = conn.execute(
+            "INSERT INTO conversations (title, model, system_prompt, temperature, context_length, "
+            "think, code_mode, provider, provider_base_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                title,
+                src["model"],
+                system_prompt or "",
+                src["temperature"],
+                src["context_length"],
+                src["think"],
+                1 if src["code_mode"] else 0,
+                src["provider"],
+                src["provider_base_url"],
+            ),
+        )
+        new_id = cursor.lastrowid
+        conn.execute("UPDATE conversations SET forked_to = ? WHERE id = ?", (new_id, conversation_id))
+        row = conn.execute("SELECT * FROM conversations WHERE id = ?", (new_id,)).fetchone()
+        return _conversation_dict(row)
 
 
 def delete_conversation(conversation_id):

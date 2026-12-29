@@ -525,6 +525,62 @@ report/report/session-log.md; multi-engine sections added 2026-12-19.)
   /api/diffusion/test probe (ok/fallback/500/non-JSON/unreachable/a1111/
   comfy/422s), frontend source + built-bundle checks).
 
+## Context conservation — AGENTS.md summary + 99% fork (2026-12-29)
+
+- **`backend/context_summary.py`** (new): `TEMPLATE` (Goal / Decisions / State /
+  Files / Next / User prefs), `summary_path(conversation_id, code_mode)` —
+  build mode with an active project → `<workspace_root>/<project>/AGENTS.md`
+  (the working dir's repo; the model may gitignore it), casual (and build with
+  no active project) → `DATA_DIR/summaries/<conversation_id>.md` (private to
+  the chat, read back only for that chat's fork). `read_summary` /
+  `write_summary` (cap `MAX_SUMMARY_CHARS` 12000), `inject_summary(sys_prompt,
+  text)` (system-prompt addendum — never a fake user message; empty text =
+  prompt unchanged), `transcript_text` (thinking stripped, tail-capped
+  `SUMMARY_INPUT_CHARS` 24000), `summarize_conversation(conversation,
+  messages, engine, model)` = one non-streaming `engine.stream_chat` with
+  `think=False` (the `one_shot_text` pattern, `SUMMARY_MAX_TOKENS` 1200);
+  raises so the caller falls back to the stored summary.
+- **Two writers:** the model via the `save_context` tool (19th built-in,
+  everywhere tier, `can_disable` True — registry row + TOOLS schema +
+  `agent_loop.execute_tool` branch; result `[context saved] <path> · N chars`,
+  empty summary rejected, disabled → tier-gate refusal) and the backend's
+  forced summary turn at fork time (guarantees a fresh summary even if the
+  model never wrote one).
+- **`POST /api/conversations/{id}/fork`** → new conversation row (same
+  `code_mode`, model, provider pin, temperature, context_length, think) seeded
+  with the summary as a system-prompt addendum; NO messages copied. The source
+  keeps its history and gets `forked_to` (new column, migration in
+  `store.init_db`, exposed by `_conversation_dict` / `update_conversation`) so
+  `/chats` shows "→ forked". `store.fork_conversation(conversation_id,
+  system_prompt, title)` is the helper. Response: `{ok, conversation,
+  forked_from, summary: {chars, path, source: model|stored|none}}`.
+- **Measurement + event:** `agent_loop.context_usage(stats, ctx, working)` =
+  real `stats.prompt_tokens` (Ollama `prompt_eval_count` / OpenAI
+  `usage.prompt_tokens`), char/4 estimate of the outgoing payload when the
+  server reports no usage, vs the chat's `context_length` when set, else
+  `min(server_context, max_context)` from the capability probe, else
+  `stats.num_ctx`. `run_tool_loop` emits `context_warn {used, limit, pct,
+  level}` (`level: warn|fork`) after each completed round — once per level per
+  request, persisted turns only (a sub-agent's nested loop stays silent).
+  Thresholds: settings `context_warn_pct` (0.80) / `context_fork_pct` (0.99),
+  validated as a pair (`0 < warn < fork <= 1`, 422 otherwise).
+- **Frontend:** `api.js` dispatches `onContextWarn` + `forkConversation(id)`;
+  `App.jsx` keeps `ctxWarn` + a per-conversation dismissal set, renders the
+  `nudge-bar` banner (80% hint / 99% fork prompt) with `[ fork ]` /
+  `[ dismiss ]`, `forkChat()` switches to the new chat and prints
+  `// forked [a] → [b]`; `/chats` appends "→ forked" to a forked chat's label.
+- **Guidance:** casual guidance names `save_context` when armed; the build
+  directive carries the "keep AGENTS.md current" CONTEXT note. Both drop it
+  when the tool is disabled (armed-set pattern, unchanged otherwise).
+- Harness: `report/report/repro-context-fork.py` (76 checks: template/path
+  resolution, write/read/cap, inject, transcript, registry + schema + arming,
+  save_context e2e, threshold events incl. fallback + probe window, fork route
+  incl. stored fallback / empty chat / 404 / build project file, settings
+  422s, store migration, frontend source).
+- **NOT in v1:** attachment copy on fork, a streaming fork progress event, a
+  settings UI for the two thresholds (API only), and any live-engine
+  verification of the summary turn (fake `stream_chat` in the harness).
+
 ## /web browser pane (right split pane)
 
 - `/web <url|query>` opens a lightweight browser in the right pane (ArtifactPane

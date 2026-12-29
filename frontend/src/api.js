@@ -80,6 +80,10 @@ export const clearAllConversations = () => sendJSON('/api/conversations/clear-al
 
 export const clearConversation = (id) => sendJSON(`/api/conversations/${id}/clear`, 'POST')
 
+// Context conservation: fork a chat into a fresh window seeded from its
+// AGENTS.md summary (the backend forces a fresh summary turn first).
+export const forkConversation = (id) => sendJSON(`/api/conversations/${id}/fork`, 'POST')
+
 export const saveSettings = (data) => sendJSON('/api/settings', 'PATCH', data)
 export const getBundledPrompt = () => getJSON('/api/system-prompt/bundled')
 export const getPromptFile = () => getJSON('/api/system-prompt/file')
@@ -187,6 +191,7 @@ export async function streamChat(body, handlers, signal) {
       if (obj.user_id) handlers.onUserId?.(obj.user_id)
       if (obj.tool_start) handlers.onToolStart?.(obj.tool_start)
       if (obj.tool) handlers.onTool?.(obj.tool)
+      if (obj.context_warn) handlers.onContextWarn?.(obj.context_warn)
       if (obj.stats) handlers.onStats?.(obj.stats)
       if (obj.done) {
         handlers.onDone?.(obj)

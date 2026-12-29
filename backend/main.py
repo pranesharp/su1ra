@@ -28,6 +28,7 @@ from agent_loop import (
     clean_resource_items,
     format_resource_request,
 )
+import context_summary
 import diffusion
 import documents
 import doc_builders
@@ -599,6 +600,28 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "save_context",
+            "description": (
+                "Write a compact AGENTS.md summary of this conversation's durable context "
+                "(goal, decisions, state, files, next steps, user preferences). Call it when "
+                "you learn something that must survive a context reset — a decision, a file "
+                "path, the state of the work, a user preference. It OVERWRITES the summary "
+                "file, so include everything still relevant, not just the new fact. When the "
+                "context window fills up the user forks this chat into a fresh window seeded "
+                "from this summary."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "summary": {"type": "string", "description": "The full compact summary in markdown — sections: Goal, Decisions, State, Files, Next, User prefs"},
+                },
+                "required": ["summary"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "build_pptx",
             "description": (
                 "Build a real .pptx presentation from a structured outline. ALWAYS prefer "
@@ -900,6 +923,8 @@ class SettingsUpdate(BaseModel):
     subagent_base_url: str | None = None
     subagent_profiles: list | None = None
     diffusion_profiles: list | None = None
+    context_warn_pct: float | None = None
+    context_fork_pct: float | None = None
     cap_overrides: dict | None = None
     workspace_root: str | None = None
     active_project: str | None = None
@@ -1958,6 +1983,8 @@ async def get_settings():
         "subagent_base_url": store.get_setting("subagent_base_url") or "",
         "subagent_profiles": agent_loop.load_subagent_profiles(),
         "diffusion_profiles": diffusion.load_diffusion_profiles(),
+        "context_warn_pct": agent_loop.context_warn_pct(),
+        "context_fork_pct": agent_loop.context_fork_pct(),
         "workspace_root": str(workspace.root()),
         "active_project": workspace.active_project(),
         "websearch_api": store.get_setting("websearch_api") or "searxng",
@@ -2009,6 +2036,8 @@ async def update_settings(body: SettingsUpdate):
         and body.subagent_base_url is None
         and body.subagent_profiles is None
         and body.diffusion_profiles is None
+        and body.context_warn_pct is None
+        and body.context_fork_pct is None
         and body.cap_overrides is None
         and body.workspace_root is None
         and body.active_project is None
@@ -2163,6 +2192,26 @@ async def update_settings(body: SettingsUpdate):
         except ValueError as exc:
             raise HTTPException(422, str(exc))
         store.set_setting("diffusion_profiles", json.dumps(clean))
+    if body.context_warn_pct is not None or body.context_fork_pct is not None:
+        # context conservation thresholds: 0 < warn < fork <= 1 (fractions of
+        # the effective window). Validated as a pair so warn can never sit
+        # above fork.
+        warn = agent_loop.context_warn_pct()
+        fork = agent_loop.context_fork_pct()
+        if body.context_warn_pct is not None:
+            warn = float(body.context_warn_pct)
+            if not 0 < warn < 1:
+                raise HTTPException(422, "context_warn_pct must be between 0 and 1 (exclusive)")
+        if body.context_fork_pct is not None:
+            fork = float(body.context_fork_pct)
+            if not 0 < fork <= 1:
+                raise HTTPException(422, "context_fork_pct must be between 0 and 1")
+        if warn >= fork:
+            raise HTTPException(422, "context_warn_pct must be below context_fork_pct")
+        if body.context_warn_pct is not None:
+            store.set_setting("context_warn_pct", f"{warn:g}")
+        if body.context_fork_pct is not None:
+            store.set_setting("context_fork_pct", f"{fork:g}")
     if body.websearch_api is not None:
         api = body.websearch_api.strip().lower()
         if api not in ("searxng", "brave", "duckduckgo"):
@@ -2397,6 +2446,55 @@ async def clear_conversation(conversation_id: int):
     return {"ok": True, "cleared": count}
 
 
+@app.post("/api/conversations/{conversation_id}/fork")
+async def fork_conversation(conversation_id: int):
+    """Fork a chat into a fresh conversation seeded with its AGENTS.md summary.
+
+    The backend forces a one-shot summary turn (so the fork always starts from
+    a fresh summary even if the model never called save_context), writes it to
+    the summary location, and creates the new row with the summary as a
+    system-prompt addendum. No messages are copied; the source keeps its
+    history and gets forked_to so /chats can show "→ forked"."""
+    conversation = store.get_conversation(conversation_id)
+    if not conversation:
+        raise HTTPException(404, "Conversation not found")
+    code_mode = bool(conversation["code_mode"])
+    messages = store.get_messages(conversation_id)
+    model = conversation["model"] or ""
+    summary = ""
+    source = "none"
+    if messages and model:
+        try:
+            summary = await context_summary.summarize_conversation(
+                conversation, messages,
+                engine=engine_registry.engine_for_conversation(conversation),
+                model=model,
+            )
+            source = "model"
+        except Exception:
+            summary = ""
+    if not summary:
+        summary = context_summary.read_summary(conversation_id, code_mode)
+        source = "stored" if summary else "none"
+    saved = context_summary.write_summary(conversation_id, code_mode, summary) if summary else {
+        "ok": False, "path": "", "chars": 0,
+    }
+    title = f"{(conversation['title'] or 'new chat')[:44]} (fork)"
+    forked = store.fork_conversation(
+        conversation_id,
+        system_prompt=context_summary.inject_summary(conversation["system_prompt"] or "", summary),
+        title=title,
+    )
+    if not forked:
+        raise HTTPException(404, "Conversation not found")
+    return {
+        "ok": True,
+        "conversation": forked,
+        "forked_from": conversation_id,
+        "summary": {"chars": len(summary), "path": saved.get("path") or "", "source": source},
+    }
+
+
 class PreviewBody(BaseModel):
     path: str
 
@@ -2570,6 +2668,8 @@ async def chat(body: ChatRequest):
                 parts.append("call_subagent to delegate a focused sub-task to a fresh sub-agent (clean context; returns its answer + a compact trace)")
             if "generate_image" in armed:
                 parts.append("generate_image to draw an image with the configured diffusion server (saved to this chat and shown inline)")
+            if "save_context" in armed:
+                parts.append("save_context to keep a compact AGENTS.md summary of this chat (it seeds a fork when the context fills up)")
             if parts:
                 guidance = f"[tools: {'; '.join(parts)}. "
                 if compute:
@@ -2779,6 +2879,15 @@ async def chat(body: ChatRequest):
                     "generate_image to pick the matching server/model (omit when only one "
                     "is configured).\n" + profiles_text
                 )
+        context_note = ""
+        if "save_context" in armed:
+            context_note = (
+                "CONTEXT: keep AGENTS.md current — when you learn something durable (the goal, "
+                "a decision, a file path, the state of the work, the next steps, a user "
+                "preference), call save_context with a compact summary. It overwrites the file, "
+                "so include everything still relevant. When this chat's context window fills "
+                "up the user forks it into a fresh window seeded from that summary."
+            )
         directive_parts = [
             opening,
             file_first,
@@ -2790,6 +2899,7 @@ async def chat(body: ChatRequest):
             listing_note,
             subagent_note,
             image_note,
+            context_note,
             CONTEXT_NOTE_RULE,
         ]
         directive = " ".join(p for p in directive_parts if p)

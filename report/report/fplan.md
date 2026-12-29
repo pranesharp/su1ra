@@ -22,12 +22,63 @@ Last cleaned 2026-12-28: every item built as of today was purged (history in `se
         `active_project`); chat fork = new conversation row + copied messages
         (no fork route exists yet); the build directive already tells the
         model about `AGENTS.md`-style project files.
-      - **Open questions:** where the summary lives (workspace `AGENTS.md` vs
-        per-conversation file vs DB row); when the model writes it (every N
-        turns / on demand / at fork time); how the fork is seeded (summary as
-        system-prompt addendum vs first user message vs attached doc); how
-        the 99% threshold is measured (token estimate vs server-reported
-        usage); whether the fork keeps the old chat's attachments.
+      - **Decisions (agreed 2026-12-29):**
+        - **Casual gets fork too** — both modes.
+        - **Fork seeding = summary only** (no copied messages; the AGENTS.md
+          summary already covers the previous turns).
+        - **Writers = both**: a model-driven `save_context` tool (the model
+          updates AGENTS.md when it learns something durable) + a
+          backend-forced summary turn at fork time (guarantees a fresh
+          summary even if the model never wrote one).
+        - **Thresholds**: soft warning at **80%**, forced-fork prompt at
+          **99%** (settings `context_warn_pct` default 0.80,
+          `context_fork_pct` default 0.99).
+        - **Summary location**: build mode → `<workspace_root>/<active_project>/AGENTS.md`
+          (the working dir's repository; the model may add it to
+          `.gitignore`). Casual → per-conversation file
+          `DATA_DIR/summaries/<conversation_id>.md` (no workspace/project
+          exists in casual; the file is private to the chat and read back
+          only for that chat's fork).
+        - **Measurement**: real `stats.prompt_tokens` from the engine's last
+          round (fallback char/4 estimate when the server reports no usage)
+          vs effective window = `min(server_context, max_context)` (or the
+          chat's `context_length` when set).
+        - **Fork mechanics**: `POST /api/conversations/{id}/fork` → new
+          conversation row (same `code_mode`, model, provider pin,
+          system_prompt) seeded with the AGENTS.md summary as a
+          system-prompt addendum (not a fake user message); old chat keeps
+          its history and gets `forked_to` (optional column) so `/chats`
+          can show "→ forked". No attachment copy in v1.
+        - **Events**: new NDJSON `context_warn {used, limit, pct, level}`
+          (`level: warn|fork`) emitted after a completed round; frontend
+          banner with `[ fork ]` / `[ dismiss ]`; once per conversation
+          until the user acts.
+      - **Implementation steps (planned):**
+        1. `backend/context_summary.py` (new): AGENTS.md template, path
+           resolution (project dir vs `DATA_DIR/summaries/<id>.md`), read/
+           write, `summarize_conversation(...)` (one non-streaming engine
+           call → compact summary), `inject_summary(sys_prompt, text)`.
+        2. `backend/store.py`: `forked_to` column on conversations (migration),
+           `fork_conversation(...)` helper.
+        3. `backend/main.py`: `save_context` tool schema + registry row
+           (everywhere tier, `can_disable` True) + `execute_tool` branch
+           (`agent_loop.py`); context-usage check after each round →
+           `context_warn` event; `POST /api/conversations/{id}/fork`;
+           settings `context_warn_pct` / `context_fork_pct`; build directive
+           note ("keep AGENTS.md current"); casual guidance names
+           `save_context` when armed.
+        4. `frontend/src/App.jsx` + `ChatView.jsx`: handle `context_warn`
+           event → banner (80% hint / 99% fork prompt) with `[ fork ]` /
+           `[ dismiss ]`; fork switches to the new chat; `/chats` shows the
+           forked marker.
+        5. Harness `report/report/repro-context-fork.py` (temp APPDATA):
+           template/path resolution, save_context tool e2e, threshold
+           events (warn/fork), fork route (row + summary addendum + old
+           chat `forked_to`), casual vs build summary location, settings
+           422s.
+        6. Docs: AGENTS.md section + session-log entry.
+      - **Status (2026-12-29):** design agreed; implementation BUILT
+        (steps 1-6; harness `repro-context-fork.py` 76 PASS). Not committed.
 - [ ] **VRAM-aware orchestrator eviction around diffusion/sub-agent calls
       (proposed 2026-12-29, NOT started).** The orchestrator model can be
       evicted from VRAM (and, with `--no-mmap`, from RAM) so a local diffusion

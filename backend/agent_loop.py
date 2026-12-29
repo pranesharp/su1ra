@@ -24,6 +24,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Optional
 
+import context_summary
 import diffusion
 import doc_builders
 import ollama
@@ -1141,10 +1142,100 @@ async def execute_tool(name, arguments, ctx):
         return await _drain_subagent(arguments, ctx)
     elif name == "generate_image":
         return await _generate_image(arguments, ctx)
+    elif name == "save_context":
+        summary = str(arguments.get("summary") or "").strip()
+        if not summary:
+            result = {"exit": 1}
+            result_text = (
+                "[save_context rejected: 'summary' is required — write the compact AGENTS.md "
+                "summary (Goal / Decisions / State / Files / Next / User prefs)]"
+            )
+        else:
+            saved = context_summary.write_summary(ctx.conversation_id, ctx.code_mode, summary)
+            if saved.get("ok"):
+                result = {"exit": 0, "ws": saved}
+                result_text = f"[context saved] {saved['path']} · {saved['chars']} chars"
+            else:
+                result = {"exit": 1}
+                result_text = f"[save_context error: {saved.get('error')}]"
     else:
         result = None
         result_text = f"Unknown tool: {name}. Available: {', '.join(sorted(armed)) or '(none)'}."
     return ToolOutcome(result=result, result_text=result_text, ws_path=ws_path, code=code)
+
+
+# ---- context conservation: how full is the window? -------------------------
+# Thresholds are settings (context_warn_pct / context_fork_pct); the loop
+# reports usage after each completed round and the frontend shows the banner
+# once per conversation until the user forks or dismisses.
+CONTEXT_WARN_DEFAULT = 0.80
+CONTEXT_FORK_DEFAULT = 0.99
+
+
+def _pct_setting(key, default):
+    """A 0-1 threshold setting; junk or out-of-range values degrade to default."""
+    raw = store.get_setting(key)
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return default
+    return value if 0 < value <= 1 else default
+
+
+def context_warn_pct():
+    return _pct_setting("context_warn_pct", CONTEXT_WARN_DEFAULT)
+
+
+def context_fork_pct():
+    return _pct_setting("context_fork_pct", CONTEXT_FORK_DEFAULT)
+
+
+async def context_usage(stats, ctx, working):
+    """(used, limit) for the last completed round.
+
+    used  = the engine's real stats.prompt_tokens (Ollama prompt_eval_count /
+    OpenAI usage.prompt_tokens), falling back to a char/4 estimate of the
+    outgoing payload when the server reports no usage.
+    limit = the chat's context_length when set, else min(server_context,
+    max_context) from the engine's capability probe, else stats.num_ctx."""
+    used = 0
+    if isinstance(stats, dict):
+        try:
+            used = int(stats.get("prompt_tokens") or 0)
+        except (TypeError, ValueError):
+            used = 0
+    if used <= 0:
+        chars = len(ctx.sys_prompt or "")
+        for m in working or []:
+            chars += len(str(m.get("content") or ""))
+        used = chars // 4
+    try:
+        limit = int(ctx.context_length or 0)
+    except (TypeError, ValueError):
+        limit = 0
+    if limit <= 0:
+        try:
+            caps = await ctx.engine.capabilities(ctx.model)
+        except Exception:
+            caps = {}
+        try:
+            server = int((caps or {}).get("server_context") or 0)
+        except (TypeError, ValueError):
+            server = 0
+        try:
+            trained = int((caps or {}).get("max_context") or 0)
+        except (TypeError, ValueError):
+            trained = 0
+        if server and trained:
+            limit = min(server, trained)
+        else:
+            limit = server or trained
+    if limit <= 0 and isinstance(stats, dict):
+        try:
+            limit = int(stats.get("num_ctx") or 0)
+        except (TypeError, ValueError):
+            limit = 0
+    return used, limit
 
 
 async def run_tool_loop(ctx, working):
@@ -1154,6 +1245,7 @@ async def run_tool_loop(ctx, working):
     chat handler did). Yields the same dicts the handler used to json.dumps:
     stream chunks, {"tool_start": ...}, {"tool": ...}, {"done": ...}."""
     nudge_used = False  # one empty-after-thinking continuation per turn
+    warned_levels = set()  # context_warn fires once per level per request
     tools = ctx.tools
     max_rounds = max(1, int(getattr(ctx, "max_rounds", MAX_TOOL_ROUNDS) or MAX_TOOL_ROUNDS))
 
@@ -1218,6 +1310,22 @@ async def run_tool_loop(ctx, working):
                     consumed = True
         finally:
             save()
+
+        # Context conservation: after a completed round, report how full the
+        # window is (persisted turns only — a sub-agent's nested loop stays
+        # silent). Once per level per request; the frontend keeps the
+        # per-conversation dismissal.
+        if ctx.persist:
+            used, limit = await context_usage(stats, ctx, working)
+            if used > 0 and limit > 0:
+                pct = used / limit
+                level = ("fork" if pct >= context_fork_pct()
+                         else "warn" if pct >= context_warn_pct() else "")
+                if level and level not in warned_levels:
+                    warned_levels.add(level)
+                    yield {"context_warn": {
+                        "used": used, "limit": limit, "pct": round(pct, 4), "level": level,
+                    }}
 
         if not pending_calls:
             # a round that produced THINKING but no answer and no tool

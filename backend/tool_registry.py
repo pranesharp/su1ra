@@ -50,6 +50,9 @@ TOOL_REGISTRY = [
     {"id": "generate_image", "kind": "tool", "tier": "everywhere", "modes": ["casual", "build"],
      "can_disable": True,
      "description": "Generate an image from a prompt with a configured diffusion server (saved to the chat)"},
+    {"id": "save_context", "kind": "tool", "tier": "everywhere", "modes": ["casual", "build"],
+     "can_disable": True,
+     "description": "Write a compact AGENTS.md summary of this chat (seeds a fork when the context fills)"},
     # ---- build tier: act (build mode only) ----
     {"id": "ws_ls", "kind": "tool", "tier": "build", "modes": ["build"],
      "can_disable": True,

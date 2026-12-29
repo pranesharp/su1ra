@@ -173,6 +173,10 @@ export default function App() {
   const [websearch, setWebsearch] = useState({ api: 'searxng', searxngUrl: '', braveKeySet: false })
   const [launchMsg, setLaunchMsg] = useState('')
   const [nudge, setNudge] = useState(null) // {content} — /build suggestion
+  // Context conservation banner: {used, limit, pct, level, conversationId} from
+  // the context_warn NDJSON event (80% hint / 99% fork prompt).
+  const [ctxWarn, setCtxWarn] = useState(null)
+  const ctxWarnDismissedRef = useRef(new Set()) // conversation ids dismissed this session
   const [purgeArmed, setPurgeArmed] = useState(false) // /purge confirm banner
   const [updateInfo, setUpdateInfo] = useState(null) // {latest, url, notes, latest_updated, newer_build} when newer
   const [updateDismissed, setUpdateDismissed] = useState(() => {
@@ -939,7 +943,7 @@ export default function App() {
         }
         const label = (c) => {
           const n = conversations.indexOf(c) + 1
-          return `${String(n).padStart(2)}. [${c.id}] ${(c.title || 'new chat').slice(0, 22)}${c.id === activeId ? ' *' : ''}`
+          return `${String(n).padStart(2)}. [${c.id}] ${(c.title || 'new chat').slice(0, 22)}${c.id === activeId ? ' *' : ''}${c.forked_to ? ' → forked' : ''}`
         }
         const build = conversations.filter((c) => c.code_mode)
         const casual = conversations.filter((c) => !c.code_mode)
@@ -1541,6 +1545,11 @@ export default function App() {
               if (/\.html?$/i.test(p)) refreshFilePreview(p)
             }
           },
+          onContextWarn: (w) => {
+            if (!w || !convId) return
+            if (ctxWarnDismissedRef.current.has(convId)) return
+            setCtxWarn({ ...w, conversationId: convId })
+          },
           onError: (error) => {
             if (!partial) {
               setMessages((prev) =>
@@ -2035,6 +2044,33 @@ export default function App() {
     await send(content, { convId: conversation.id, forceArmed: true })
   }
 
+  // Context conservation: fork the open chat into a fresh window seeded from
+  // its AGENTS.md summary (the backend forces a fresh summary turn first) and
+  // switch to the new chat. The old chat keeps its history and is marked
+  // "→ forked" in /chats.
+  async function forkChat() {
+    if (!activeId || streaming) return
+    const from = activeId
+    try {
+      const res = await api.forkConversation(from)
+      const conversation = res?.conversation
+      if (!conversation) return
+      ctxWarnDismissedRef.current.add(from)
+      setCtxWarn(null)
+      setConversations((prev) => [
+        conversation,
+        ...prev.map((c) => (c.id === from ? { ...c, forked_to: conversation.id } : c)),
+      ])
+      setActiveId(conversation.id)
+      setMessages([])
+      pushSystem(
+        `// forked [${from}] → [${conversation.id}] — fresh window seeded from ${res.summary?.path || 'the AGENTS.md summary'} (${res.summary?.chars || 0} chars)`,
+      )
+    } catch (err) {
+      pushSystem(`// fork failed: ${err.message}`)
+    }
+  }
+
   // click-to-rename the top-left chat title (same store path as /rename —
   // titled_manually blocks auto-title overwriting it)
   async function saveTitleEdit() {
@@ -2292,6 +2328,25 @@ export default function App() {
                   const key = updateKey(updateInfo)
                   setUpdateDismissed(key)
                   try { localStorage.setItem('su1ra_update_dismissed', key) } catch { /* storage unavailable */ }
+                }}
+              >[ dismiss ]</button>
+            </div>
+          </div>
+        )}
+        {ctxWarn && ctxWarn.conversationId === activeId && (
+          <div className="nudge-bar" role="status">
+            <div className="nudge-row">
+              <span className="prompt-note">
+                {ctxWarn.level === 'fork'
+                  ? `context is full — ${Math.round((ctxWarn.pct || 0) * 100)}% of ${ctxWarn.limit} tokens used; fork this chat into a fresh window seeded from AGENTS.md`
+                  : `context is filling up — ${Math.round((ctxWarn.pct || 0) * 100)}% of ${ctxWarn.limit} tokens used; a fork starts a fresh window from the AGENTS.md summary`}
+              </span>
+              <button className="btn-accent" onClick={forkChat}>[ fork ]</button>
+              <button
+                className="btn-ghost"
+                onClick={() => {
+                  ctxWarnDismissedRef.current.add(ctxWarn.conversationId)
+                  setCtxWarn(null)
                 }}
               >[ dismiss ]</button>
             </div>
