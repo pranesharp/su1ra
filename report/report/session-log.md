@@ -3451,3 +3451,19 @@ Rebuilt `packaging\output\Su1ra-setup-x64.exe` via `packaging\build-windows.bat`
   execute_tool + tool row, description check).
 - Live sd-server on :8368 was unresponsive again (probe 0, generate timed out at
   20s) — the real end-to-end image path is still unverified.
+
+
+# 2026-12-29 — per-profile diffusion timeout_s (49bc893)
+
+The user's slow GPU render took 394s (9 steps @ 43s/it) and hit the hardcoded
+180s `DEFAULT_TIMEOUT` — the tool reported `[image error: … did not answer
+within 180s]`, the model retried, and the server was left rendering a second
+image. Fix: `diffusion_profiles` entries gain an optional `timeout_s`
+(0/absent = 180s default, cap 3600s = 1h), validated by `_clean_timeout_s`
+(422 on bad values), used as the budget in `generate_image` (`timeout` arg >
+profile `timeout_s` > `DEFAULT_TIMEOUT`), shown in the profile listing
+(`timeout: 600s`) and editable in Settings → Diffusion profiles.
+- `repro-diffusion.py`: ALL CHECKS PASSED (added profile timeout_s budget,
+  cap/non-number ValueErrors, round-trip, listing text).
+- `yarn build` OK (`dist/assets/index-D9f4dYt3.js`).
+- Not verified against the real sd-server; installer not rebuilt for this yet.
