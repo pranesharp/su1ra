@@ -3422,3 +3422,15 @@ via `packaging\build-windows.bat` (yarn build → PyInstaller → ISCC 19.8s).
 - Output: 30,855,270 bytes, ProductVersion 0.3.3, SHA256
   `027e02a78cf1194e4758aed19040794bbc15be8a35eb23e2f49243db7023d27d`.
 - Not uploaded to the GitHub release.
+
+
+# 2026-12-29 — installer rebuild (diffusion bare-host → /v1 fix)
+
+Rebuilt `packaging\output\Su1ra-setup-x64.exe` via `packaging\build-windows.bat`
+(yarn build → PyInstaller → ISCC 18.3s), picking up the uncommitted
+`backend/diffusion.py` change (bare host:port base_url → `/v1` for
+`openai_images`; probe tries `/v1/models` first).
+
+- Output: 30,854,031 bytes, ProductVersion 0.3.3, SHA256
+  `3d07a96074cec71192ab408d45ab32ad117f91c54fc62676a6b2a9370998970f`.
+- Not uploaded to the GitHub release.

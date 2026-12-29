@@ -254,7 +254,14 @@ async def _openai_images(profile, payload, timeout):
             f"diffusion profile {profile.get('label')!r} has no base_url — add the server URL "
             "in Settings → Diffusion profiles"
         )
-    url = base.rstrip("/") + "/images/generations"
+    # A bare host:port base_url (no path) means the server's OpenAI root is
+    # /v1 — sd-server, llama.cpp-style gateways and most local servers serve
+    # /v1/images/generations, not /images/generations. An explicit path
+    # (…/v1, …/api/v1) is used as given.
+    b = base.rstrip("/")
+    if not (b.split("://", 1)[-1].count("/")):
+        b = b + "/v1"
+    url = b + "/images/generations"
     headers = {"Content-Type": "application/json"}
     if profile.get("api_key"):
         headers["Authorization"] = f"Bearer {profile['api_key']}"
@@ -420,7 +427,14 @@ async def probe(kind, base_url, model="", api_key="", timeout=PROBE_TIMEOUT):
     base = base.rstrip("/")
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     if kind == "openai_images":
-        paths = ["/models", ""]
+        # The generation endpoint lives under /v1 on sd-server and most local
+        # gateways. A base_url that already carries a path (…/v1) is probed
+        # as given; a bare host:port gets /v1/models first, then /models and
+        # the root as fallbacks.
+        if base.split("://", 1)[-1].count("/"):
+            paths = ["/models", ""]
+        else:
+            paths = ["/v1/models", "/models", ""]
     elif kind == "a1111":
         paths = ["/sdapi/v1/sd-models"]
     else:

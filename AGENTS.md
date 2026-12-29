@@ -977,11 +977,15 @@ wipes everything) · /clear (current chat messages only, chat + settings kept) �
   `089b1e5e...`, still v0.3.3) but NOT yet uploaded to the release. Pending:
   upload + SHA256 checksums + terminal-styled landing page wired to
   `releases/latest/download/Su1ra-setup-x64.exe`.
-- Latest local rebuild: 2026-12-29 17:27 (on the update-banner/download fix),
-  SHA256 `027e02a78cf1194e4758aed19040794bbc15be8a35eb23e2f49243db7023d27d`,
-  30,855,270 bytes, ProductVersion 0.3.3. Built via
-  `packaging\build-windows.bat` (yarn build → PyInstaller → ISCC 19.8s). Not
+- Latest local rebuild: 2026-12-29 18:23 (on the diffusion bare-host→/v1 fix,
+  uncommitted `backend/diffusion.py`), SHA256
+  `3d07a96074cec71192ab408d45ab32ad117f91c54fc62676a6b2a9370998970f`,
+  30,854,031 bytes, ProductVersion 0.3.3. Built via
+  `packaging\build-windows.bat` (yarn build → PyInstaller → ISCC 18.3s). Not
   uploaded.
+- Previous local rebuild: 2026-12-29 17:27 (on the update-banner/download fix),
+  SHA256 `027e02a78cf1194e4758aed19040794bbc15be8a35eb23e2f49243db7023d27d`,
+  30,855,270 bytes, ProductVersion 0.3.3.
 - Previous local rebuild: 2026-12-29 17:14 (on `493aa9b`, context conservation +
   VRAM eviction + image events), SHA256
   `c0ec5afdf25980a0e198e3a12def6584079b63a6a3d2e6e5c64ef5044cd601e3`,
