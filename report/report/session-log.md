@@ -3385,3 +3385,40 @@ Rebuilt `packaging\output\Su1ra-setup-x64.exe` on `493aa9b` via
 - Output: 30,847,709 bytes, ProductVersion 0.3.3, SHA256
   `c0ec5afdf25980a0e198e3a12def6584079b63a6a3d2e6e5c64ef5044cd601e3`.
 - Not uploaded to the GitHub release.
+
+# 2026-12-29 — update banner: layout + real in-app download
+
+Two user-reported problems with the update banner, both fixed.
+
+- Layout: `.nudge-row .prompt-note` now `flex: 1 1 auto; min-width: 0; margin: 0`
+  (the stray 6px top margin came from the shared `.prompt-note` rule), buttons
+  `flex: 0 0 auto; white-space: nowrap`, and `.nudge-bar` gained a bottom border
+  + faint background so it reads as a deliberate strip between ChatView and the
+  composer. Same classes, so the context-warn banner benefits too.
+- Download: `[ download update ]` no longer calls `window.open(url,'_blank')`
+  (pywebview routes `_blank` into the in-app browser pane; github.com blocks
+  iframing → blank white pane). New `POST /api/update/download` →
+  `updates.download()` streams the release asset into
+  `~/Downloads/Su1ra-setup-x64.exe` (`-2`… when taken) and answers
+  `{ok, path, bytes, filename}` / `{ok: false, error}`. https + github host
+  guard, 300s timeout, 200 MB cap, non-`.exe` url refused. Frontend
+  `api.downloadUpdate` + `runUpdateDownload` with a `[ downloading… ]` busy
+  state and an inline `// saved to <path>` / error line.
+
+Verification: `python report/report/repro-update-check.py` ALL PASS (added the
+url guard, streaming download against a fake httpx client incl. `-2` suffix and
+500/oversize/empty/non-exe/foreign-host paths, route wiring, frontend source
+checks); `npm run build` OK (`dist/assets/index-C28gws3v.js`).
+
+Not verified: no real GitHub asset was downloaded end to end (the harness fakes
+httpx), and the banner was not eyeballed in the running desktop shell.
+
+
+# 2026-12-29 — installer rebuild (update banner layout + in-app download)
+
+Rebuilt `packaging\output\Su1ra-setup-x64.exe` on the update-banner/download fix
+via `packaging\build-windows.bat` (yarn build → PyInstaller → ISCC 19.8s).
+
+- Output: 30,855,270 bytes, ProductVersion 0.3.3, SHA256
+  `027e02a78cf1194e4758aed19040794bbc15be8a35eb23e2f49243db7023d27d`.
+- Not uploaded to the GitHub release.

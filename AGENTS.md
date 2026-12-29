@@ -113,7 +113,29 @@ report/report/session-log.md; multi-engine sections added 2026-12-19.)
   crash dialog). Now `GetDateTimeString('yyyy-mm-dd hh:nn:ss','-',':')` (local
   time) minus a hand-declared `TTimeZoneInfo`/`GetTimeZoneInformation` UTC
   offset, written via `SaveStringToFile`; verified silent install + stamp ==
-  UTC now. Rebuilt installer SHA256 `089b1e5e…`.
+  UTC now. Rebuilt installer SHA256 `089b1e5e...`.
+  **Installer download (2026-12-29):** the banner's `[ download update ]` used
+  to `window.open(url,'_blank')`, which the pywebview shell routes into the
+  in-app browser pane — github.com sends X-Frame-Options, so the pane was
+  blank white. Now `POST /api/update/download` (body `{url}` optional; empty =
+  the cached `check()` url) → `updates.download(url, dest_dir=None)` streams
+  the asset with httpx (`follow_redirects`, 300s timeout, 200 MB cap) into
+  `~/Downloads/Su1ra-setup-x64.exe` (`-2`, `-3`… when taken) and returns
+  `{ok, path, bytes, filename}` or `{ok: false, error}` — never raises.
+  `clean_download_url` refuses non-https and any host that is not
+  github.com/githubusercontent.com (lookalike `github.com.evil.example` too);
+  a non-`.exe` url (the release-page fallback) is refused with a "no installer
+  asset" error instead of saving HTML as an .exe. Frontend:
+  `api.downloadUpdate(url)` → App.jsx `runUpdateDownload` with `updateDl`
+  `{busy, msg}` state — button shows `[ downloading… ]` + disabled, then
+  `// saved to <path>` (`.nudge-msg`) or the error inline; `[ dismiss ]`
+  unchanged. Banner layout: `.nudge-row .prompt-note` = `flex: 1 1 auto;
+  min-width: 0; margin: 0`, buttons `flex: 0 0 auto; white-space: nowrap`, and
+  `.nudge-bar` gained a bottom border + faint background so it reads as a strip
+  (applies to the context-warn banner too). Harness `repro-update-check.py`
+  gained the url guard, the streaming download (fake httpx client, `-2` suffix,
+  500/oversize/empty/non-exe/foreign-host), the route wiring and frontend
+  source checks.
 - `backend/engine_installer.py` — one-click llama.cpp installer (2026-12-10):
   detect_gpu() picks cuda/vulkan/cpu, downloads the newest ggml-org/llama.cpp
   asset into DATA_DIR/bin, unpacks, runs `llama-server --version` as the gate.
@@ -955,12 +977,15 @@ wipes everything) · /clear (current chat messages only, chat + settings kept) �
   `089b1e5e...`, still v0.3.3) but NOT yet uploaded to the release. Pending:
   upload + SHA256 checksums + terminal-styled landing page wired to
   `releases/latest/download/Su1ra-setup-x64.exe`.
-- Latest local rebuild: 2026-12-29 17:14 (on `493aa9b`, context conservation +
+- Latest local rebuild: 2026-12-29 17:27 (on the update-banner/download fix),
+  SHA256 `027e02a78cf1194e4758aed19040794bbc15be8a35eb23e2f49243db7023d27d`,
+  30,855,270 bytes, ProductVersion 0.3.3. Built via
+  `packaging\build-windows.bat` (yarn build → PyInstaller → ISCC 19.8s). Not
+  uploaded.
+- Previous local rebuild: 2026-12-29 17:14 (on `493aa9b`, context conservation +
   VRAM eviction + image events), SHA256
   `c0ec5afdf25980a0e198e3a12def6584079b63a6a3d2e6e5c64ef5044cd601e3`,
-  30,847,709 bytes, ProductVersion 0.3.3. Built via
-  `packaging\build-windows.bat` (yarn build → PyInstaller → ISCC 19.2s). Not
-  uploaded.
+  30,847,709 bytes, ProductVersion 0.3.3.
 - Previous local rebuild: 2026-12-28 21:29 (on `65a7104`, diffusion Phase 0 —
   `diffusion_profiles`, `generate_image`, EngineIntro diffusion cards), SHA256
   `555131b237b15aa5c5066e4cdc937bd87cb442ace94d4d8d5f92d032dc6e6422`,

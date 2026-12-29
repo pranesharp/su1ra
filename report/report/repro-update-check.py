@@ -172,6 +172,137 @@ j = resp.json()
 check("route returns current + latest", j.get("current") == updates.APP_VERSION and j.get("latest") == "v0.3.4")
 check("route ok true", j.get("ok") is True)
 
+# ---- installer download: url guard ----
+check("download url: https github ok", updates.clean_download_url(
+    "https://github.com/pranesharp/su1ra/releases/download/v0.3.4/Su1ra-setup-x64.exe")[1] is None)
+check("download url: objects.githubusercontent ok", updates.clean_download_url(
+    "https://objects.githubusercontent.com/x/Su1ra-setup-x64.exe")[1] is None)
+check("download url: http rejected", updates.clean_download_url("http://github.com/a.exe")[0] is None)
+check("download url: foreign host rejected", updates.clean_download_url("https://evil.example/a.exe")[0] is None)
+check("download url: lookalike host rejected", updates.clean_download_url("https://github.com.evil.example/a.exe")[0] is None)
+check("download url: empty rejected", updates.clean_download_url("")[0] is None)
+check("download name from url", updates._download_name(
+    "https://github.com/x/y/releases/download/v1/Su1ra-setup-x64.exe") == "Su1ra-setup-x64.exe")
+check("download name default when no basename", updates._download_name("https://github.com/") == updates.DEFAULT_DOWNLOAD_NAME)
+
+
+# ---- installer download: streaming against a fake httpx client ----
+import types
+
+
+class _FakeResp:
+    def __init__(self, chunks, status=200, length=None):
+        self._chunks = chunks
+        self.status_code = status
+        self.headers = {"content-length": str(length if length is not None else sum(len(c) for c in chunks))}
+
+    async def aiter_bytes(self, n=65536):
+        for c in self._chunks:
+            yield c
+
+
+class _FakeStream:
+    def __init__(self, resp):
+        self._resp = resp
+
+    async def __aenter__(self):
+        return self._resp
+
+    async def __aexit__(self, *a):
+        return False
+
+
+class _FakeClient:
+    resp = _FakeResp([b"installer-bytes"])
+    seen = []
+
+    def __init__(self, *a, **k):
+        pass
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *a):
+        return False
+
+    def stream(self, method, url):
+        _FakeClient.seen.append((method, url))
+        return _FakeStream(_FakeClient.resp)
+
+
+_real_httpx = updates.httpx
+updates.httpx = types.SimpleNamespace(AsyncClient=_FakeClient, Timeout=lambda *a, **k: None)
+
+DL_DIR = os.path.join(TMP, "downloads")
+EXE = "https://github.com/pranesharp/su1ra/releases/download/v0.3.4/Su1ra-setup-x64.exe"
+r = run(updates.download(EXE, dest_dir=DL_DIR))
+check("download: ok", r["ok"] is True, str(r))
+check("download: path in dest dir", r["ok"] and os.path.dirname(r["path"]) == DL_DIR)
+check("download: filename kept", r["ok"] and r["filename"] == "Su1ra-setup-x64.exe")
+check("download: bytes counted", r["ok"] and r["bytes"] == len(b"installer-bytes"))
+check("download: file written", r["ok"] and open(r["path"], "rb").read() == b"installer-bytes")
+check("download: streamed the release url", _FakeClient.seen[-1] == ("GET", EXE))
+r2 = run(updates.download(EXE, dest_dir=DL_DIR))
+check("download: second copy gets -2 suffix", r2["ok"] and r2["filename"] == "Su1ra-setup-x64-2.exe", str(r2))
+
+_FakeClient.resp = _FakeResp([b"x"], status=500)
+r = run(updates.download(EXE, dest_dir=DL_DIR))
+check("download: HTTP 500 -> ok False", r["ok"] is False and "500" in r["error"])
+
+_FakeClient.resp = _FakeResp([b"x"], length=updates.DOWNLOAD_MAX_BYTES + 1)
+r = run(updates.download(EXE, dest_dir=DL_DIR))
+check("download: oversize content-length -> ok False", r["ok"] is False and "large" in r["error"])
+
+_FakeClient.resp = _FakeResp([])
+r = run(updates.download(EXE, dest_dir=DL_DIR))
+check("download: empty body -> ok False", r["ok"] is False)
+
+_FakeClient.resp = _FakeResp([b"installer-bytes"])
+r = run(updates.download("https://github.com/pranesharp/su1ra/releases/tag/v0.3.4", dest_dir=DL_DIR))
+check("download: release page (no .exe) -> ok False", r["ok"] is False and "installer asset" in r["error"])
+
+r = run(updates.download("https://evil.example/a.exe", dest_dir=DL_DIR))
+check("download: foreign host -> ok False, no fetch", r["ok"] is False and "not allowed" in r["error"])
+
+updates.httpx = _real_httpx
+
+# ---- route: POST /api/update/download wiring ----
+_calls = []
+_real_download = updates.download
+
+
+async def _fake_download(url=None, dest_dir=None):
+    _calls.append(url)
+    return {"ok": True, "path": os.path.join(DL_DIR, "Su1ra-setup-x64.exe"), "bytes": 12,
+            "filename": "Su1ra-setup-x64.exe"}
+
+
+updates.download = _fake_download
+resp = client.post("/api/update/download", json={"url": EXE})
+check("POST /api/update/download -> 200", resp.status_code == 200)
+j = resp.json()
+check("route returns ok + path", j.get("ok") is True and j.get("path", "").endswith("Su1ra-setup-x64.exe"))
+check("route forwards the url", _calls[-1] == EXE)
+resp = client.post("/api/update/download")
+check("route without body -> 200", resp.status_code == 200 and _calls[-1] is None)
+updates.download = _real_download
+
+# ---- frontend source: button calls the route, no window.open ----
+_src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "frontend", "src")
+app_jsx = open(os.path.join(_src, "App.jsx"), encoding="utf-8").read()
+api_js = open(os.path.join(_src, "api.js"), encoding="utf-8").read()
+css = open(os.path.join(_src, "index.css"), encoding="utf-8").read()
+check("api.js: downloadUpdate posts the route",
+      "export const downloadUpdate" in api_js and "/api/update/download" in api_js)
+check("App.jsx: banner calls api.downloadUpdate", "api.downloadUpdate(updateInfo.url" in app_jsx)
+check("App.jsx: no window.open for the update url", "window.open(updateInfo.url" not in app_jsx)
+check("App.jsx: busy label + disabled button",
+      "[ downloading… ]" in app_jsx and "disabled={updateDl.busy}" in app_jsx)
+check("App.jsx: saved path shown inline", "// saved to ${res.path}" in app_jsx)
+check("css: nudge text flexes, buttons do not",
+      ".nudge-row .prompt-note" in css and "flex: 0 0 auto" in css)
+check("css: nudge prompt-note margin reset", ".nudge-row .prompt-note" in css and "margin: 0;" in css)
+
 server.shutdown()
 import shutil
 shutil.rmtree(TMP, ignore_errors=True)

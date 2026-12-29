@@ -953,6 +953,19 @@ async def update_check(force: bool = False):
     return await updates.check(force=force)
 
 
+class UpdateDownloadBody(BaseModel):
+    url: str = ""
+
+
+@app.post("/api/update/download")
+async def update_download(body: UpdateDownloadBody | None = None):
+    """Download the release installer into ~/Downloads (the banner's
+    [ download update ] button). The in-app browser pane cannot render
+    github.com, so the backend fetches the asset instead. Never raises:
+    ok=False carries the reason."""
+    return await updates.download((body.url if body else "") or None)
+
+
 @app.get("/api/status")
 async def status():
     engine = engine_registry.get_engine()

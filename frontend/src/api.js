@@ -63,6 +63,12 @@ export const getSettings = () => getJSON('/api/settings')
 export const checkUpdate = (force = false) =>
   getJSON(`/api/update/check${force ? '?force=1' : ''}`)
 
+// Downloads the release installer into ~/Downloads on the backend (the in-app
+// browser pane cannot render github.com). Answers {ok, path, bytes, filename}
+// or {ok:false, error} — it does not throw for a failed download.
+export const downloadUpdate = (url = '') =>
+  sendJSON('/api/update/download', 'POST', { url })
+
 export const getConversations = () => getJSON('/api/conversations')
 
 export const getConversation = (id) => getJSON(`/api/conversations/${id}`)

@@ -24,6 +24,7 @@ import sys
 import time
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import unquote, urlparse
 
 import httpx
 
@@ -153,3 +154,110 @@ async def check(force=False):
     _cache["at"] = now
     _cache["data"] = result
     return result
+
+
+# ---- installer download -------------------------------------------------
+# The banner's [ download update ] used to open the release page in the in-app
+# browser pane, which github.com refuses to render (X-Frame-Options) — a blank
+# white pane. The backend fetches the asset instead and drops it in Downloads.
+DOWNLOAD_MAX_BYTES = 200 * 1024 * 1024
+DOWNLOAD_TIMEOUT = 300.0
+DOWNLOAD_HOSTS = ("github.com", "githubusercontent.com")
+DEFAULT_DOWNLOAD_NAME = "Su1ra-setup-x64.exe"
+
+
+def clean_download_url(url):
+    """(url, None) when `url` is https on a github host, else (None, error).
+
+    The URL comes from the GitHub API response, but the route still refuses
+    anything else: no arbitrary fetch from a model- or user-supplied string.
+    """
+    raw = str(url or "").strip()
+    if not raw:
+        return None, "no download url"
+    try:
+        parts = urlparse(raw)
+    except ValueError:
+        return None, "invalid download url"
+    if parts.scheme != "https":
+        return None, "download url must be https"
+    host = (parts.hostname or "").lower()
+    if not any(host == h or host.endswith("." + h) for h in DOWNLOAD_HOSTS):
+        return None, f"download url host not allowed: {host or '(none)'}"
+    return raw, None
+
+
+def _download_name(url):
+    """Asset file name from the URL path, sanitized; default when absent."""
+    try:
+        base = Path(unquote(urlparse(url).path or "")).name
+    except ValueError:
+        base = ""
+    base = re.sub(r"[^A-Za-z0-9._-]", "-", base).strip("-.")
+    return base or DEFAULT_DOWNLOAD_NAME
+
+
+def _unique_path(directory, name):
+    stem, dot, ext = name.partition(".")
+    for i in range(1, 1000):
+        candidate = directory / (name if i == 1 else f"{stem}-{i}{dot}{ext}")
+        if not candidate.exists():
+            return candidate
+    return None
+
+
+async def download(url=None, dest_dir=None):
+    """Fetch the release installer into Downloads.
+
+    Returns {ok, path, bytes, filename} or {ok: False, error} — never raises.
+    `url` empty -> the cached check() result's url is used.
+    """
+    if not url:
+        url = ((await check()).get("url") or "")
+    safe, err = clean_download_url(url)
+    if err:
+        return {"ok": False, "error": err}
+    if not safe.lower().endswith(".exe"):
+        return {"ok": False, "error": f"no installer asset in this release — open {safe} in your browser"}
+    name = _download_name(safe)
+    directory = Path(dest_dir) if dest_dir else Path.home() / "Downloads"
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        directory = Path.home()
+    target = _unique_path(directory, name)
+    if target is None:
+        return {"ok": False, "error": "could not pick a file name"}
+    written = 0
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(DOWNLOAD_TIMEOUT, connect=15.0),
+                                     follow_redirects=True,
+                                     headers={"User-Agent": f"su1ra/{APP_VERSION}"}) as client:
+            async with client.stream("GET", safe) as resp:
+                if resp.status_code != 200:
+                    return {"ok": False, "error": f"download failed (HTTP {resp.status_code})"}
+                try:
+                    declared = int(resp.headers.get("content-length") or 0)
+                except (TypeError, ValueError):
+                    declared = 0
+                if declared > DOWNLOAD_MAX_BYTES:
+                    return {"ok": False, "error": f"installer too large ({declared} bytes)"}
+                with open(target, "wb") as fh:
+                    async for chunk in resp.aiter_bytes(65536):
+                        written += len(chunk)
+                        if written > DOWNLOAD_MAX_BYTES:
+                            raise ValueError("installer too large")
+                        fh.write(chunk)
+    except Exception as exc:
+        try:
+            target.unlink()
+        except OSError:
+            pass
+        return {"ok": False, "error": f"download failed: {exc}"}
+    if not written:
+        try:
+            target.unlink()
+        except OSError:
+            pass
+        return {"ok": False, "error": "download failed: empty response"}
+    return {"ok": True, "path": str(target), "bytes": written, "filename": target.name}

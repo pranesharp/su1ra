@@ -182,6 +182,9 @@ export default function App() {
   const [updateDismissed, setUpdateDismissed] = useState(() => {
     try { return localStorage.getItem('su1ra_update_dismissed') || '' } catch { return '' }
   })
+  // [ download update ]: the backend fetches the installer into ~/Downloads
+  // (the in-app browser pane cannot render github.com).
+  const [updateDl, setUpdateDl] = useState({ busy: false, msg: '' })
   const [titleEditing, setTitleEditing] = useState(false)
   const [titleDraft, setTitleDraft] = useState('')
   const [engineVulkan, setEngineVulkan] = useState(false)
@@ -605,6 +608,19 @@ export default function App() {
     return () => { alive = false }
   }, [])
 
+  // [ download update ] -> POST /api/update/download: the backend streams the
+  // release installer into ~/Downloads and answers {ok, path} or {ok:false,
+  // error}. Never opens the in-app browser pane (github.com blocks iframing).
+  const runUpdateDownload = async () => {
+    if (!updateInfo || updateDl.busy) return
+    setUpdateDl({ busy: true, msg: '' })
+    try {
+      const res = await api.downloadUpdate(updateInfo.url || '')
+      setUpdateDl({ busy: false, msg: res.ok ? `// saved to ${res.path}` : `// ${res.error || 'download failed'}` })
+    } catch (err) {
+      setUpdateDl({ busy: false, msg: `// ${err.message || 'download failed'}` })
+    }
+  }
   useEffect(() => {
     widthRef.current = editorWidth
   }, [editorWidth])
@@ -2349,13 +2365,13 @@ export default function App() {
                 update available — v{String(updateInfo.latest).replace(/^v/, '')} (you have v{updateInfo.current})
                 {updateInfo.newer_build && String(updateInfo.latest).replace(/^v/, '') === String(updateInfo.current || '').replace(/^v/, '')
                   ? ' · newer build of this version' : ''}
+                {updateDl.msg && <span className="nudge-msg">{updateDl.msg}</span>}
               </span>
               <button
                 className="btn-accent"
-                onClick={() => {
-                  if (updateInfo.url) window.open(updateInfo.url, '_blank')
-                }}
-              >[ download update ]</button>
+                disabled={updateDl.busy}
+                onClick={runUpdateDownload}
+              >{updateDl.busy ? '[ downloading… ]' : '[ download update ]'}</button>
               <button
                 className="btn-ghost"
                 onClick={() => {
