@@ -5,6 +5,57 @@ Living list — newest on top. Checked items move to `session-log.md` when built
 Last cleaned 2026-12-28: every item built as of today was purged (history in `session-log.md`).
 
 ## Approved / queued
+- [ ] **Diffusion profiles: `steps` field + sd-server model awareness (proposed
+      2026-12-29, NOT started).** Two gaps the user hit while generating
+      images from chat (screenshots 2026-12-29):
+      - **A. `steps` on the diffusion profile.** Settings → Diffusion profiles
+        has timeout / sampler / scheduler / VRAM / model / API key but no
+        `steps`; the user asked for it. Add `steps` to the profile schema
+        (`_clean_steps`, 1–100, 0 = server default), use it as the default
+        when the model does not pass `steps` (per-call arg > profile `steps` >
+        server default), show it in the profile listing (`steps: 8`), and add
+        the input in `SettingsModal.jsx` next to sampler/scheduler. The model
+        can already pass `steps` per call from chat ("8 steps").
+      - **B. sd-server model awareness (the 503 `model_not_loaded`).** The
+        orchestrator never asks the diffusion server what model is loaded, so
+        a fresh sd-server answers `HTTP 503 {"code":"model_not_loaded",
+        "error":"No current model is configured"}` until the user generates
+        once in the sd-server WebUI (which loads `z-image-turbo`). There is
+        NO separate sd-server engine option in Su1ra — the engine picker's
+        `image & video engines` section has only `openai_images` (the one
+        adapter), `a1111`, `comfy` (`EngineIntro.jsx:50-81`), and
+        `backend/diffusion.py` has no sd-server-specific code; so switching
+        cards would not change the result.
+        What sd-server exposes (verified live on `:8368`):
+        - `GET /v1/models` → `{"data":[{"id":"sd-cpp-local"}]}` — placeholder,
+          not the real model.
+        - `GET /sdcpp/v1/models/status` → `recipe: z-image-turbo`,
+          `models: {diffusion_model: diffusion_models/z-image-turbo-Q4_K_M.gguf,
+          llm: text_encoders/Qwen3-4B-Q4_K_M.gguf,
+          vae: vae/diffusion_pytorch_model.safetensors}`, `state: configured`.
+        - `GET /sdcpp/v1/recipes` → 108 recipes with `defaults` (e.g.
+          `z-image-turbo`: steps 9, cfg 1, euler, 1024×1024) and `slots`.
+        Fix: on each `generate_image` call (or once per turn), probe
+        `{base}/sdcpp/v1/models/status` — if `state` is not configured, return
+        a clear "no model loaded — load one in the diffusion server" instead
+        of a raw 503; if configured, include the recipe + its `defaults` in
+        the tool result / profile listing so the orchestrator knows which
+        model is live and what steps/cfg/sampler it wants. That also lets the
+        model pick sensible settings without the user naming them. Keep the
+        probe best-effort (a non-sd-server 404 must not break generation).
+      - **C. One image per request (optional).** The model sometimes makes two
+        `generate_image` calls in one turn with two prompts ("a cute cat,
+        adorable, high detail…" and "a cute cat") — its own choice, not a
+        retry (the fallback text only fires on failure). Tighten the guidance
+        to "one call per request unless the user asks for variants" if wanted.
+      - **Grounding:** `backend/diffusion.py` (`_clean_sampler`/
+        `_clean_scheduler` pattern for `_clean_steps`, `generate_image`
+        payload build, `probe`/`_probe_detail` for the status probe),
+        `agent_loop._generate_image` (arg parsing, `[image ok]` header),
+        `main.py` tool schema + casual guidance, `SettingsModal.jsx`
+        diffusion profile row, `EngineIntro.jsx` `DIFFUSION_ENGINES`.
+      - **Status (2026-12-29):** not started; the `steps` field was requested
+        in chat and the model-awareness probe was proposed in the same turn.
 - [ ] **Context conservation: auto AGENTS.md summary + 99% fork (proposed
       2026-12-29, NOT started).** To conserve context, the AI automatically
       creates an `AGENTS.md` (in the conversation's workspace/project dir) and
