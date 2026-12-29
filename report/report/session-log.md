@@ -3486,3 +3486,15 @@ profile `timeout_s` > `DEFAULT_TIMEOUT`), shown in the profile listing
   profile defaults, per-call override, caps, listing text, header/result echo,
   schema args). `yarn build` OK (`dist/assets/index-yTuN8qcZ.js`).
 - Unchecked against the real sd-server; installer not rebuilt for this yet.
+
+
+# 2026-12-29 — installer rebuild (timeout_s + sampler/scheduler)
+
+Rebuilt `packaging\output\Su1ra-setup-x64.exe` via `packaging\build-windows.bat`
+(yarn build → PyInstaller → ISCC 12.9s) on `754163e` (per-profile timeout_s +
+generate_image sampler/scheduler). The earlier build attempt was killed mid-run
+and left `frontend/dist` with only `fonts/` — rebuilt the frontend first.
+
+- Output: 30,859,025 bytes, ProductVersion 0.3.3, SHA256
+  `01dd120ab5d66c75f2ed9742a1d913c013b553ff94bee760179a90adf2521a68`.
+- Not uploaded to the GitHub release.
