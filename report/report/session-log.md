@@ -3375,3 +3375,13 @@ UI now shows a spinner while a diffusion image renders instead of a silent
   spinner duration is unmeasured.
 - The spinner is a static CSS ring — no elapsed-time counter in the line.
 - Vision-aware tool result still deferred (unchanged).
+
+
+# 2026-12-29 — installer rebuild (context conservation + VRAM eviction + image events)
+
+Rebuilt `packaging\output\Su1ra-setup-x64.exe` on `493aa9b` via
+`packaging\build-windows.bat` (yarn build → PyInstaller → ISCC 19.2s).
+
+- Output: 30,847,709 bytes, ProductVersion 0.3.3, SHA256
+  `c0ec5afdf25980a0e198e3a12def6584079b63a6a3d2e6e5c64ef5044cd601e3`.
+- Not uploaded to the GitHub release.
