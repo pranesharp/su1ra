@@ -898,6 +898,8 @@ async def _generate_image(arguments, ctx):
             return None
 
     width, height, steps, cfg, seed = (_num(k) for k in ("width", "height", "steps", "cfg", "seed"))
+    sampler = str(arguments.get("sampler") or "").strip() or None
+    scheduler = str(arguments.get("scheduler") or "").strip() or None
     # image_start/image_done: the UI shows a spinner for the whole render
     # (30s–5min on a local server). run_tool_loop drains ctx.events live.
     ctx.events.append({"image_start": {
@@ -919,6 +921,8 @@ async def _generate_image(arguments, ctx):
             steps=int(steps) if steps is not None else None,
             cfg=cfg,
             seed=int(seed) if seed is not None else None,
+            sampler=sampler,
+            scheduler=scheduler,
         )
     except Exception as exc:
         ctx.events.append({"image_done": {"ok": False, "error": str(exc)}})
@@ -951,6 +955,10 @@ async def _generate_image(arguments, ctx):
     bits = [filename, f"{res['width']}x{res['height']}", f"{res['elapsed']:g}s"]
     if res.get("seed") is not None:
         bits.append(f"seed {res['seed']}")
+    if res.get("sampler"):
+        bits.append(f"sampler {res['sampler']}")
+    if res.get("scheduler"):
+        bits.append(f"scheduler {res['scheduler']}")
     bits.append(f"[image {n}]")
     ctx.events.append({"image_done": {
         "ok": True, "filename": filename, "elapsed": res["elapsed"],
@@ -964,6 +972,7 @@ async def _generate_image(arguments, ctx):
             "attachment_id": ref["id"], "filename": filename,
             "width": res["width"], "height": res["height"],
             "seed": res.get("seed"), "elapsed": res["elapsed"],
+            "sampler": res.get("sampler"), "scheduler": res.get("scheduler"),
             "profile": profile["label"],
         }},
         result_text=result_text,

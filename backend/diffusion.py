@@ -49,6 +49,8 @@ MAX_CFG = 30.0
 DEFAULT_TIMEOUT = 180.0
 MAX_TIMEOUT = 3600.0
 PROBE_TIMEOUT = 5.0
+MAX_SAMPLER_CHARS = 60
+MAX_SCHEDULER_CHARS = 60
 
 
 class DiffusionError(Exception):
@@ -87,6 +89,28 @@ def _clean_timeout_s(raw):
         raise ValueError(f"timeout_s must be a number of seconds (got {raw!r})")
     if v < 0 or v > MAX_TIMEOUT:
         raise ValueError(f"timeout_s must be between 0 and {int(MAX_TIMEOUT)} (0 = default {int(DEFAULT_TIMEOUT)}s)")
+    return v
+
+
+def _clean_sampler(raw):
+    """Optional per-profile sampler name (e.g. 'euler', 'dpmpp_2m'). Empty =
+    the server default. Sent as `sampler` in the images/generations body."""
+    v = str(raw or "").strip()
+    if not v:
+        return ""
+    if len(v) > MAX_SAMPLER_CHARS:
+        raise ValueError(f"sampler is too long ({len(v)} chars — max {MAX_SAMPLER_CHARS})")
+    return v
+
+
+def _clean_scheduler(raw):
+    """Optional per-profile scheduler name (e.g. 'karras', 'uni_pc'). Empty =
+    the server default. Sent as `scheduler` in the images/generations body."""
+    v = str(raw or "").strip()
+    if not v:
+        return ""
+    if len(v) > MAX_SCHEDULER_CHARS:
+        raise ValueError(f"scheduler is too long ({len(v)} chars — max {MAX_SCHEDULER_CHARS})")
     return v
 
 
@@ -131,6 +155,14 @@ def clean_diffusion_profiles(raw):
             timeout_s = _clean_timeout_s(p.get("timeout_s"))
         except ValueError as exc:
             raise ValueError(f"profile {label!r}: {exc}")
+        try:
+            sampler = _clean_sampler(p.get("sampler"))
+        except ValueError as exc:
+            raise ValueError(f"profile {label!r}: {exc}")
+        try:
+            scheduler = _clean_scheduler(p.get("scheduler"))
+        except ValueError as exc:
+            raise ValueError(f"profile {label!r}: {exc}")
         clean.append({
             "label": label,
             "kind": kind,
@@ -140,6 +172,8 @@ def clean_diffusion_profiles(raw):
             "api_key": str(p.get("api_key") or "").strip()[:MAX_API_KEY_CHARS],
             "vram_mb": vram_mb,
             "timeout_s": timeout_s,
+            "sampler": sampler,
+            "scheduler": scheduler,
             "description": str(p.get("description") or "").strip()[:MAX_DESC_CHARS],
         })
     return clean
@@ -205,6 +239,10 @@ def diffusion_profiles_text():
             bits.append(f"vram: {p['vram_mb']} MB")
         if p.get("timeout_s"):
             bits.append(f"timeout: {p['timeout_s']}s")
+        if p.get("sampler"):
+            bits.append(f"sampler: {p['sampler']}")
+        if p.get("scheduler"):
+            bits.append(f"scheduler: {p['scheduler']}")
         lines.append(f"- {p['label']} — " + " · ".join(bits))
     return "\n".join(lines)
 
@@ -340,7 +378,8 @@ async def _openai_images(profile, payload, timeout):
 
 
 async def generate_image(profile, *, prompt, negative_prompt=None, width=None, height=None,
-                         steps=None, cfg=None, seed=None, timeout=None):
+                         steps=None, cfg=None, seed=None, sampler=None, scheduler=None,
+                         timeout=None):
     """Generate one image with `profile`. Returns
     {ok, data (bytes), mime, ext, width, height, seed, elapsed, profile}.
     Raises DiffusionError with a message the model can act on."""
@@ -384,6 +423,12 @@ async def generate_image(profile, *, prompt, negative_prompt=None, width=None, h
         payload["cfg_scale"] = cf
     if sd is not None:
         payload["seed"] = sd
+    smp = _clean_sampler(sampler) if sampler else (profile.get("sampler") or "")
+    sch = _clean_scheduler(scheduler) if scheduler else (profile.get("scheduler") or "")
+    if smp:
+        payload["sampler"] = smp
+    if sch:
+        payload["scheduler"] = sch
     budget = float(timeout or profile.get("timeout_s") or DEFAULT_TIMEOUT)
     raw, elapsed = await _openai_images(profile, payload, budget)
     mime, ext, pw, ph = _sniff_image(raw)
@@ -395,6 +440,8 @@ async def generate_image(profile, *, prompt, negative_prompt=None, width=None, h
         "width": pw or w,
         "height": ph or h,
         "seed": sd,
+        "sampler": smp or None,
+        "scheduler": sch or None,
         "elapsed": elapsed,
         "profile": label,
     }

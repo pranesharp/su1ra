@@ -372,6 +372,47 @@ check("adapter: minimal call omits model/steps/cfg/seed/negative_prompt, default
 check("adapter: no Authorization header without api_key",
       "Authorization" not in last_req().get("headers", {}))
 check("adapter: no seed in result when none was sent", res2["seed"] is None)
+check("adapter: no sampler/scheduler in the body when none was given",
+      "sampler" not in b2 and "scheduler" not in b2, str(b2))
+
+# sampler/scheduler: per-call args, profile defaults, and the body fields
+reset_stub()
+res_s = asyncio.run(diffusion.generate_image(prof, prompt="x", sampler="euler", scheduler="uni_pc"))
+b_s = last_req().get("body", {})
+check("adapter: per-call sampler/scheduler sent as body fields",
+      b_s.get("sampler") == "euler" and b_s.get("scheduler") == "uni_pc", str(b_s))
+check("adapter: sampler/scheduler echoed in the result",
+      res_s.get("sampler") == "euler" and res_s.get("scheduler") == "uni_pc", str(res_s)[:200])
+reset_stub()
+prof_smp = profile("Smp", sampler="dpmpp_2m", scheduler="karras")
+asyncio.run(diffusion.generate_image(prof_smp, prompt="x"))
+b_smp = last_req().get("body", {})
+check("adapter: profile sampler/scheduler used as defaults",
+      b_smp.get("sampler") == "dpmpp_2m" and b_smp.get("scheduler") == "karras", str(b_smp))
+reset_stub()
+asyncio.run(diffusion.generate_image(prof_smp, prompt="x", sampler="euler"))
+b_ovr = last_req().get("body", {})
+check("adapter: per-call sampler overrides the profile default (scheduler stays)",
+      b_ovr.get("sampler") == "euler" and b_ovr.get("scheduler") == "karras", str(b_ovr))
+try:
+    diffusion.clean_diffusion_profiles([profile("Bad", sampler="s" * 100)])
+    check("profile sampler cap -> ValueError", False)
+except ValueError as exc:
+    check("profile sampler cap -> ValueError (max 60)", "sampler is too long" in str(exc), str(exc))
+try:
+    diffusion.clean_diffusion_profiles([profile("Bad", scheduler="s" * 100)])
+    check("profile scheduler cap -> ValueError", False)
+except ValueError as exc:
+    check("profile scheduler cap -> ValueError (max 60)", "scheduler is too long" in str(exc), str(exc))
+cleaned_s = diffusion.clean_diffusion_profiles([profile("S", sampler=" euler ", scheduler=" karras ")])[0]
+check("profile sampler/scheduler trimmed + default empty",
+      cleaned_s.get("sampler") == "euler" and cleaned_s.get("scheduler") == "karras"
+      and diffusion.clean_diffusion_profiles([profile("S")])[0].get("sampler") == ""
+      and diffusion.clean_diffusion_profiles([profile("S")])[0].get("scheduler") == "", str(cleaned_s))
+store.set_setting("diffusion_profiles", json.dumps([profile("S", sampler="euler", scheduler="uni_pc")]))
+check("profiles text shows sampler + scheduler when set",
+      "sampler: euler" in diffusion.diffusion_profiles_text()
+      and "scheduler: uni_pc" in diffusion.diffusion_profiles_text(), diffusion.diffusion_profiles_text()[:200])
 
 reset_stub("http500")
 try:
@@ -534,6 +575,21 @@ check("clamps: width 99999 -> 2048, height 1 -> 64", b.get("size") == "2048x64",
 check("clamps: steps 500 -> 100, cfg 999 -> 30", b.get("steps") == 100 and b.get("cfg_scale") == 30.0, str(b))
 check("clamps: negative seed treated as random (omitted from the request)",
       "seed" not in b and "seed" not in out.result_text.split("\n")[0], out.result_text.split("\n")[0])
+reset_stub()
+out = asyncio.run(agent_loop.execute_tool("generate_image", {
+    "prompt": "styled", "sampler": "euler", "scheduler": "uni_pc", "profile": "LocalSD",
+}, ctx))
+b_style = last_req().get("body", {})
+check("execute_tool: sampler/scheduler args reach the request body",
+      b_style.get("sampler") == "euler" and b_style.get("scheduler") == "uni_pc", str(b_style))
+check("execute_tool: [image ok] header names sampler + scheduler",
+      "sampler euler" in out.result_text.split("\n")[0] and "scheduler uni_pc" in out.result_text.split("\n")[0],
+      out.result_text.split("\n")[0])
+check("execute_tool: result dict carries sampler/scheduler",
+      out.result.get("image", {}).get("sampler") == "euler"
+      and out.result.get("image", {}).get("scheduler") == "uni_pc", str(out.result.get("image")))
+check("schema: sampler + scheduler args present",
+      "sampler" in props and "scheduler" in props, str(sorted(props)))
 reset_stub()
 asyncio.run(agent_loop.execute_tool("generate_image", {
     "prompt": "tiny", "width": 1, "height": 1, "steps": 0, "profile": "LocalSD",

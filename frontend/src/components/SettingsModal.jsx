@@ -232,7 +232,7 @@ export default function SettingsModal({ status, conversation, accent, sandboxToo
     if (immediate) commitNow({ diffusionProfiles: validDiffProfiles(next) })
   }
   function addDiffProfile() {
-    const next = [...diffProfiles, { label: '', kind: 'openai_images', base_url: '', model: '', workflow: '', api_key: '', vram_mb: 0, timeout_s: 0, description: '' }]
+    const next = [...diffProfiles, { label: '', kind: 'openai_images', base_url: '', model: '', workflow: '', api_key: '', vram_mb: 0, timeout_s: 0, sampler: '', scheduler: '', description: '' }]
     setDiffProfiles(next)
     commitNow({ diffusionProfiles: validDiffProfiles(next) })
   }
@@ -1003,6 +1003,26 @@ export default function SettingsModal({ status, conversation, accent, sandboxToo
                 value={p.timeout_s ?? 0}
                 placeholder="0"
                 onChange={(e) => updateDiffProfile(idx, { timeout_s: parseInt(e.target.value, 10) || 0 })}
+              />
+            </label>
+            <label>
+              <span>Sampler (empty = server default — e.g. euler, euler_a, dpmpp_2m, ddim)</span>
+              <input
+                type="text"
+                spellCheck={false}
+                value={p.sampler || ''}
+                placeholder="e.g. euler"
+                onChange={(e) => updateDiffProfile(idx, { sampler: e.target.value })}
+              />
+            </label>
+            <label>
+              <span>Scheduler (empty = server default — e.g. karras, uni_pc, normal, simple)</span>
+              <input
+                type="text"
+                spellCheck={false}
+                value={p.scheduler || ''}
+                placeholder="e.g. karras"
+                onChange={(e) => updateDiffProfile(idx, { scheduler: e.target.value })}
               />
             </label>
           </div>

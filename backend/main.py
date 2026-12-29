@@ -578,6 +578,10 @@ TOOLS = [
                 "endpoint). The image is saved to this chat as an attachment and shown inline; "
                 "the result gives you its filename, a markdown link and its [image N] label. "
                 "Write a detailed, concrete prompt (subject, style, lighting, composition). "
+                "The user may name settings in chat (steps, cfg, width/height, seed, sampler, "
+                "scheduler) — pass them as the matching args; when they do not, pick sensible "
+                "values yourself for the model (e.g. a turbo/distilled model: 4-9 steps, cfg 1; "
+                "a normal model: 20-30 steps, cfg 5-7). "
                 "If generation fails, do not retry more than once — reply with the prompt text "
                 "so the user can run it themselves. "
                 "Named diffusion profiles may be configured — pass profile='<label>' to pick "
@@ -594,6 +598,8 @@ TOOLS = [
                     "steps": {"type": "integer", "description": "Sampling steps (1-100; omit for the server default)"},
                     "cfg": {"type": "number", "description": "Classifier-free guidance scale (omit for the server default)"},
                     "seed": {"type": "integer", "description": "Random seed for reproducibility (omit for random)"},
+                    "sampler": {"type": "string", "description": "Sampler name (e.g. euler, euler_a, dpmpp_2m, ddim; omit for the server/profile default)"},
+                    "scheduler": {"type": "string", "description": "Scheduler name (e.g. karras, uni_pc, normal, simple; omit for the server/profile default)"},
                     "profile": {"type": "string", "description": "Optional diffusion profile label — picks that profile's server/model; see the profile list in this tool's description. Omit when only one profile is configured"},
                 },
                 "required": ["prompt"],
@@ -2904,8 +2910,11 @@ async def chat(body: ChatRequest):
             image_note = (
                 "For an image (illustration, photo, icon, artwork), call generate_image with a "
                 "detailed prompt — the image is saved to this chat and shown inline; reference "
-                "it in your reply with the markdown link the tool returns. If generation fails, "
-                "reply with the prompt text so the user can run it themselves."
+                "it in your reply with the markdown link the tool returns. The user may name "
+                "settings in chat (steps, cfg, width/height, seed, sampler, scheduler) — pass "
+                "them as the matching args; when they do not, pick sensible values yourself for "
+                "the model (turbo/distilled: 4-9 steps, cfg 1; normal: 20-30 steps, cfg 5-7). "
+                "If generation fails, reply with the prompt text so the user can run it themselves."
             )
             profiles_text = diffusion.diffusion_profiles_text()
             if profiles_text:
