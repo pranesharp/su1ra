@@ -423,6 +423,35 @@ try:
 except diffusion.DiffusionError as exc:
     check("adapter: timeout raises DiffusionError", "did not answer within 1s" in str(exc), str(exc))
 reset_stub()
+# per-profile timeout_s: a slow local GPU can take minutes — the profile
+# raises the budget (0 = default 180s, cap 3600s)
+slow_prof = profile("SlowGPU", timeout_s=2)
+reset_stub("slow")
+try:
+    r_slow = asyncio.run(diffusion.generate_image(slow_prof, prompt="x"))
+    check("adapter: profile timeout_s raises the budget (2s budget, 1.5s render succeeds)",
+          r_slow["ok"] and r_slow["elapsed"] >= 1.5, str(r_slow.get("elapsed")))
+except diffusion.DiffusionError as exc:
+    check("adapter: profile timeout_s raises the budget", False, str(exc))
+reset_stub()
+try:
+    diffusion.clean_diffusion_profiles([profile("Bad", timeout_s=99999)])
+    check("profile timeout_s cap -> ValueError", False)
+except ValueError as exc:
+    check("profile timeout_s cap -> ValueError (max 3600)", "timeout_s must be between 0 and 3600" in str(exc), str(exc))
+try:
+    diffusion.clean_diffusion_profiles([profile("Bad", timeout_s="abc")])
+    check("profile timeout_s non-number -> ValueError", False)
+except ValueError as exc:
+    check("profile timeout_s non-number -> ValueError", "timeout_s must be a number" in str(exc), str(exc))
+cleaned_t = diffusion.clean_diffusion_profiles([profile("T", timeout_s=600)])[0]
+check("profile timeout_s round-trips (600) + default 0 when absent",
+      cleaned_t.get("timeout_s") == 600
+      and diffusion.clean_diffusion_profiles([profile("T")])[0].get("timeout_s") == 0, str(cleaned_t))
+store.set_setting("diffusion_profiles", json.dumps([profile("T", timeout_s=600)]))
+check("profiles text shows the timeout when set",
+      "timeout: 600s" in diffusion.diffusion_profiles_text(), diffusion.diffusion_profiles_text()[:200])
+reset_stub()
 try:
     asyncio.run(diffusion.generate_image(profile("Dead", base_url=f"http://127.0.0.1:{DEAD_PORT}/v1"), prompt="x"))
     check("adapter: unreachable server raises DiffusionError", False)

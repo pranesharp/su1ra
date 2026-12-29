@@ -47,6 +47,7 @@ MAX_STEPS = 100
 MIN_CFG = 0.0
 MAX_CFG = 30.0
 DEFAULT_TIMEOUT = 180.0
+MAX_TIMEOUT = 3600.0
 PROBE_TIMEOUT = 5.0
 
 
@@ -71,6 +72,21 @@ def _clean_vram_mb(raw):
         raise ValueError(f"vram_mb must be a number of MB (got {raw!r})")
     if v < 0 or v > MAX_VRAM_MB:
         raise ValueError(f"vram_mb must be between 0 and {MAX_VRAM_MB} (0 = unknown)")
+    return v
+
+
+def _clean_timeout_s(raw):
+    """Optional per-profile generation timeout in seconds (0/absent = the
+    default 180s). A slow local GPU can take many minutes per image — the
+    profile can raise the budget up to MAX_TIMEOUT (1 hour)."""
+    if raw in (None, ""):
+        return 0
+    try:
+        v = int(round(float(raw)))
+    except (TypeError, ValueError):
+        raise ValueError(f"timeout_s must be a number of seconds (got {raw!r})")
+    if v < 0 or v > MAX_TIMEOUT:
+        raise ValueError(f"timeout_s must be between 0 and {int(MAX_TIMEOUT)} (0 = default {int(DEFAULT_TIMEOUT)}s)")
     return v
 
 
@@ -111,6 +127,10 @@ def clean_diffusion_profiles(raw):
             vram_mb = _clean_vram_mb(p.get("vram_mb"))
         except ValueError as exc:
             raise ValueError(f"profile {label!r}: {exc}")
+        try:
+            timeout_s = _clean_timeout_s(p.get("timeout_s"))
+        except ValueError as exc:
+            raise ValueError(f"profile {label!r}: {exc}")
         clean.append({
             "label": label,
             "kind": kind,
@@ -119,6 +139,7 @@ def clean_diffusion_profiles(raw):
             "workflow": str(p.get("workflow") or "").strip()[:MAX_WORKFLOW_CHARS],
             "api_key": str(p.get("api_key") or "").strip()[:MAX_API_KEY_CHARS],
             "vram_mb": vram_mb,
+            "timeout_s": timeout_s,
             "description": str(p.get("description") or "").strip()[:MAX_DESC_CHARS],
         })
     return clean
@@ -182,6 +203,8 @@ def diffusion_profiles_text():
             bits.append(f"model: {p['model']}")
         if p.get("vram_mb"):
             bits.append(f"vram: {p['vram_mb']} MB")
+        if p.get("timeout_s"):
+            bits.append(f"timeout: {p['timeout_s']}s")
         lines.append(f"- {p['label']} — " + " · ".join(bits))
     return "\n".join(lines)
 
@@ -361,7 +384,8 @@ async def generate_image(profile, *, prompt, negative_prompt=None, width=None, h
         payload["cfg_scale"] = cf
     if sd is not None:
         payload["seed"] = sd
-    raw, elapsed = await _openai_images(profile, payload, float(timeout or DEFAULT_TIMEOUT))
+    budget = float(timeout or profile.get("timeout_s") or DEFAULT_TIMEOUT)
+    raw, elapsed = await _openai_images(profile, payload, budget)
     mime, ext, pw, ph = _sniff_image(raw)
     return {
         "ok": True,

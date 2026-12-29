@@ -232,7 +232,7 @@ export default function SettingsModal({ status, conversation, accent, sandboxToo
     if (immediate) commitNow({ diffusionProfiles: validDiffProfiles(next) })
   }
   function addDiffProfile() {
-    const next = [...diffProfiles, { label: '', kind: 'openai_images', base_url: '', model: '', workflow: '', api_key: '', vram_mb: 0, description: '' }]
+    const next = [...diffProfiles, { label: '', kind: 'openai_images', base_url: '', model: '', workflow: '', api_key: '', vram_mb: 0, timeout_s: 0, description: '' }]
     setDiffProfiles(next)
     commitNow({ diffusionProfiles: validDiffProfiles(next) })
   }
@@ -992,6 +992,17 @@ export default function SettingsModal({ status, conversation, accent, sandboxToo
                 value={p.vram_mb ?? 0}
                 placeholder="0"
                 onChange={(e) => updateDiffProfile(idx, { vram_mb: parseInt(e.target.value, 10) || 0 })}
+              />
+            </label>
+            <label>
+              <span>Generation timeout in seconds (0 = default 180s — raise it for a slow GPU; max 3600)</span>
+              <input
+                type="text"
+                inputMode="numeric"
+                spellCheck={false}
+                value={p.timeout_s ?? 0}
+                placeholder="0"
+                onChange={(e) => updateDiffProfile(idx, { timeout_s: parseInt(e.target.value, 10) || 0 })}
               />
             </label>
           </div>

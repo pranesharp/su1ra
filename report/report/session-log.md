@@ -3434,3 +3434,20 @@ Rebuilt `packaging\output\Su1ra-setup-x64.exe` via `packaging\build-windows.bat`
 - Output: 30,854,031 bytes, ProductVersion 0.3.3, SHA256
   `3d07a96074cec71192ab408d45ab32ad117f91c54fc62676a6b2a9370998970f`.
 - Not uploaded to the GitHub release.
+
+
+# 2026-12-29 — generate_image failure fallback + 404 detail (89ff0f6)
+
+- `agent_loop._generate_image` failure text now appends `[fallback: the image was
+  NOT generated. Do not retry more than once. Reply to the user with the prompt
+  text you used ("<prompt>") …]` so the model answers with a usable prompt
+  instead of just reporting the error.
+- `diffusion._openai_images` non-200 error: empty body falls back to the HTTP
+  reason phrase; 404 names the endpoint URL + a base_url hint; 400/422 with
+  model/not-loaded text adds a load-a-model hint.
+- `generate_image` tool description + casual guidance tell the model to reply
+  with the prompt on failure.
+- Harness `repro-diffusion.py`: 124 PASS (added 404-empty-body, fallback text in
+  execute_tool + tool row, description check).
+- Live sd-server on :8368 was unresponsive again (probe 0, generate timed out at
+  20s) — the real end-to-end image path is still unverified.
