@@ -578,6 +578,8 @@ TOOLS = [
                 "endpoint). The image is saved to this chat as an attachment and shown inline; "
                 "the result gives you its filename, a markdown link and its [image N] label. "
                 "Write a detailed, concrete prompt (subject, style, lighting, composition). "
+                "If generation fails, do not retry more than once — reply with the prompt text "
+                "so the user can run it themselves. "
                 "Named diffusion profiles may be configured — pass profile='<label>' to pick "
                 "one; the configured profiles are listed at the end of this description when "
                 "any exist. Never paste base64 or image bytes into the chat."
@@ -2902,7 +2904,8 @@ async def chat(body: ChatRequest):
             image_note = (
                 "For an image (illustration, photo, icon, artwork), call generate_image with a "
                 "detailed prompt — the image is saved to this chat and shown inline; reference "
-                "it in your reply with the markdown link the tool returns."
+                "it in your reply with the markdown link the tool returns. If generation fails, "
+                "reply with the prompt text so the user can run it themselves."
             )
             profiles_text = diffusion.diffusion_profiles_text()
             if profiles_text:

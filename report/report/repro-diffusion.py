@@ -151,6 +151,11 @@ class StubHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b"boom: model not loaded")
             return
+        if mode == "http404empty":
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if mode == "badjson":
             self.send_response(200)
             self.send_header("Content-Type", "text/plain")
@@ -375,6 +380,14 @@ try:
 except diffusion.DiffusionError as exc:
     check("adapter: HTTP 500 raises DiffusionError with status + body",
           "HTTP 500" in str(exc) and "model not loaded" in str(exc), str(exc))
+reset_stub("http404empty")
+try:
+    asyncio.run(diffusion.generate_image(prof, prompt="x"))
+    check("adapter: HTTP 404 (empty body) raises DiffusionError", False)
+except diffusion.DiffusionError as exc:
+    check("adapter: HTTP 404 empty body names the endpoint + reason + base_url hint",
+          "HTTP 404" in str(exc) and "no OpenAI images endpoint" in str(exc)
+          and "/v1/images/generations" in str(exc) and "base_url" in str(exc), str(exc))
 reset_stub("badjson")
 try:
     asyncio.run(diffusion.generate_image(prof, prompt="x"))
@@ -524,6 +537,9 @@ out = asyncio.run(agent_loop.execute_tool("generate_image", {"prompt": "x", "pro
 check("server error via execute_tool -> [image error: ... HTTP 500 ...] + exit 1",
       out.result_text.startswith("[image error:") and "HTTP 500" in out.result_text and out.result.get("exit") == 1,
       out.result_text[:140])
+check("failed generation carries the prompt-fallback instruction (prompt text + no retry loop)",
+      "[fallback:" in out.result_text and "NOT generated" in out.result_text
+      and '"x"' in out.result_text and "prompt text" in out.result_text, out.result_text[:300])
 reset_stub()
 
 # disabled tool -> tier gate refusal (not executed)
@@ -657,6 +673,13 @@ fail_done = [e["image_done"] for e in evs_fail if "image_done" in e]
 check("loop: failed generation still emits image_done ok=False with the error",
       len(fail_done) == 1 and fail_done[0]["ok"] is False and fail_done[0].get("error"),
       str(fail_done))
+fail_tool = [e["tool"] for e in evs_fail if "tool" in e]
+check("loop: failed generate_image tool row carries the fallback instruction + the prompt",
+      len(fail_tool) == 1 and "[fallback:" in fail_tool[0].get("output", "")
+      and '"boom"' in fail_tool[0].get("output", ""), str(fail_tool)[:300])
+check("generate_image tool description: tells the model to reply with the prompt on failure",
+      "reply with the prompt text" in schema["description"]
+      and "do not retry more than once" in schema["description"], schema["description"][:200])
 check("loop: failed generation emits image_start before image_done",
       [k for e in evs_fail for k in e if k in ("image_start", "image_done")]
       == ["image_start", "image_done"],

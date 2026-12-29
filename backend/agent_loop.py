@@ -922,7 +922,12 @@ async def _generate_image(arguments, ctx):
         )
     except Exception as exc:
         ctx.events.append({"image_done": {"ok": False, "error": str(exc)}})
-        return ToolOutcome(result={"exit": 1}, result_text=f"[image error: {exc}]")
+        return ToolOutcome(result={"exit": 1}, result_text=(
+            f"[image error: {exc}]\n"
+            f"[fallback: the image was NOT generated. Do not retry more than once. "
+            f"Reply to the user with the prompt text you used (\"{prompt}\") so they can "
+            "run it themselves in a diffusion UI, and briefly say why generation failed.]"
+        ))
 
     # [image N] = the conversation-wide image number attach_to_message will
     # assign when run_tool_loop links this attachment to the tool row.

@@ -276,7 +276,14 @@ async def _openai_images(profile, payload, timeout):
     elapsed = round(time.monotonic() - t0, 1)
     if resp.status_code != 200:
         body = " ".join((resp.text or "").split())[:300]
-        raise DiffusionError(f"the diffusion server returned HTTP {resp.status_code}: {body}")
+        detail = body or resp.reason_phrase or "no response body"
+        hint = ""
+        if resp.status_code == 404:
+            hint = (f" — the server has no OpenAI images endpoint at {url}; "
+                    "check the profile's base_url (a bare host:port is treated as /v1)")
+        elif resp.status_code in (400, 422) and ("model" in body.lower() or "not loaded" in body.lower()):
+            hint = " — the server has no model loaded; load a model in the diffusion server first"
+        raise DiffusionError(f"the diffusion server returned HTTP {resp.status_code}: {detail}{hint}")
     try:
         data = resp.json()
     except ValueError:
