@@ -5,6 +5,48 @@ Living list — newest on top. Checked items move to `session-log.md` when built
 Last cleaned 2026-12-28: every item built as of today was purged (history in `session-log.md`).
 
 ## Approved / queued
+- [ ] **Context conservation: auto AGENTS.md summary + 99% fork (proposed
+      2026-12-29, NOT started).** To conserve context, the AI automatically
+      creates an `AGENTS.md` (in the conversation's workspace/project dir) and
+      keeps a very compact summary of the conversation context there. When the
+      context window reaches ~99% full, a prompt tells the user the context is
+      full and offers to **fork this chat into a new chat**; the fork uses the
+      `AGENTS.md` summary as its context reference (plus the fork's own fresh
+      window). More to discuss later — this entry is the agreed seed.
+      - **Grounding:** context-length tracking = `context_length` in the chat
+        handler (`main.py`), `build_history` + `THINK_STRIP_RE` (history
+        assembly), `/api/model/ctx` + `server_context`/`max_context`
+        (`launch_profiles`/`registry`); per-chat `conversations.code_mode`,
+        `system_prompt`, `provider` pinning (`store.py`); workspace root +
+        `active_project` (`workspace.py`, settings `workspace_root`/
+        `active_project`); chat fork = new conversation row + copied messages
+        (no fork route exists yet); the build directive already tells the
+        model about `AGENTS.md`-style project files.
+      - **Open questions:** where the summary lives (workspace `AGENTS.md` vs
+        per-conversation file vs DB row); when the model writes it (every N
+        turns / on demand / at fork time); how the fork is seeded (summary as
+        system-prompt addendum vs first user message vs attached doc); how
+        the 99% threshold is measured (token estimate vs server-reported
+        usage); whether the fork keeps the old chat's attachments.
+- [ ] **VRAM-aware orchestrator eviction around diffusion/sub-agent calls
+      (proposed 2026-12-29, NOT started).** The orchestrator model can be
+      evicted from VRAM (and, with `--no-mmap`, from RAM) so a local diffusion
+      server can occupy the volume; the tool loop already resumes the
+      orchestrator on the next engine call (the tool result is appended to
+      `working` and the loop calls the engine again → auto-reload), so no
+      prompt-file/script hack is needed. Add `evict_orchestrator:
+      auto|always|never` (default `auto` with a VRAM budget setting) and an
+      optional `vram_mb` on diffusion profiles; evict before
+      `_generate_image` (and `run_subagent` when the sub-agent engine is the
+      same local server), skip for remote/cloud profiles. Vision-aware tool
+      result: include the image in the tool result only when the orchestrator
+      has an mmproj (`launch_profiles.detect_aux`). Optional:
+      `image_start`/`image_done` events + a reload-time note in the tool row.
+      - **Grounding:** `agent_loop.py` `run_tool_loop` (working history,
+        round loop), `_generate_image` branch, `run_subagent` (nested loop,
+        resolved engine); `POST /api/models/unload` (keep_alive: 0);
+        `launch_profiles.py` GGUF sizes/`detect_aux`/`--no-mmap` flag;
+        settings PATCH pattern for the new toggle.
 - [ ] **Diffusion server integration (proposed 2026-12-28; Phase 0 BUILT
       2026-12-28, uncommitted — `backend/diffusion.py`, `diffusion_profiles`,
       `generate_image`, ImageBlock, `repro-diffusion.py` 94 checks; see
