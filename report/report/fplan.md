@@ -79,8 +79,11 @@ Last cleaned 2026-12-28: every item built as of today was purged (history in `se
         6. Docs: AGENTS.md section + session-log entry.
       - **Status (2026-12-29):** design agreed; implementation BUILT
         (steps 1-6; harness `repro-context-fork.py` 76 PASS). Not committed.
-- [ ] **VRAM-aware orchestrator eviction around diffusion/sub-agent calls
-      (proposed 2026-12-29, NOT started).** The orchestrator model can be
+- [x] **VRAM-aware orchestrator eviction around diffusion/sub-agent calls
+      (proposed 2026-12-29; BUILT 2026-12-29, uncommitted —
+      `backend/vram.py`, `evict_orchestrator` + `vram_budget_mb` settings,
+      profile `vram_mb`, `repro-vram-evict.py` 0 FAIL; see session-log.
+      Vision-aware tool result + image_start/image_done events deferred).** The orchestrator model can be
       evicted from VRAM (and, with `--no-mmap`, from RAM) so a local diffusion
       server can occupy the volume; the tool loop already resumes the
       orchestrator on the next engine call (the tool result is appended to

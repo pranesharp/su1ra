@@ -32,6 +32,7 @@ import pptx_builder
 import runner
 import store
 import tool_registry
+import vram
 import websearch
 import workspace
 from engines import registry as engine_registry
@@ -624,7 +625,7 @@ def _subagent_tool_summary(t):
 
 
 def _format_subagent_result(model, rounds, tool_calls, answer, trace, timed_out=False,
-                            timeout_s=0, error=None, profile_label=""):
+                            timeout_s=0, error=None, profile_label="", evict_note=""):
     """The parent-facing tool result: header + final answer + compact trace,
     capped at SUBAGENT_MAX_OUTPUT_CHARS (the answer is trimmed first)."""
     r_word = "round" if rounds == 1 else "rounds"
@@ -632,6 +633,8 @@ def _format_subagent_result(model, rounds, tool_calls, answer, trace, timed_out=
     who = f"{profile_label} · {model}" if profile_label else model
     header = f"[subagent · {who} · {rounds} {r_word} · {tool_calls} tool {c_word}]"
     head = [header]
+    if evict_note:
+        head.append(f"[{evict_note.strip(' ·')} — reloads on the next round]")
     if timed_out:
         head.append(f"[timed out after {timeout_s}s — the sub-agent was stopped]")
     if error:
@@ -728,6 +731,10 @@ async def run_subagent(arguments, ctx, result_box=None):
     model = resolve_subagent_model(arguments, ctx, profile)
     sub_think = resolve_subagent_think(arguments, profile)
     sub_engine = resolve_subagent_engine(ctx, profile)
+    # VRAM-aware eviction: only when the sub-agent shares the parent's local
+    # engine with a different model (a cloud/other server never touches the
+    # orchestrator's VRAM).
+    evict_note = await vram.evict_for_subagent(ctx, sub_engine, model)
 
     names = subagent_tool_names(ctx, mode)
     pool = ctx.tools or []
@@ -820,7 +827,7 @@ async def run_subagent(arguments, ctx, result_box=None):
     text = _format_subagent_result(
         model, rounds, state["tool_calls"], answer, state["trace"],
         timed_out=timed_out, timeout_s=timeout_s, error=state["error"],
-        profile_label=profile_label,
+        profile_label=profile_label, evict_note=evict_note,
     )
     status = "timeout" if timed_out else ("error" if state["error"] else "ok")
     yield {"subagent_done": {"id": sid, "rounds": rounds, "tool_calls": state["tool_calls"], "status": status}}
@@ -887,6 +894,9 @@ async def _generate_image(arguments, ctx):
             return None
 
     width, height, steps, cfg, seed = (_num(k) for k in ("width", "height", "steps", "cfg", "seed"))
+    # VRAM-aware eviction: a local diffusion server needs the volume the
+    # orchestrator is holding; the next engine call reloads it automatically.
+    evict_note = await vram.evict_for_diffusion(profile, ctx)
     try:
         res = await diffusion.generate_image(
             profile,
@@ -924,7 +934,7 @@ async def _generate_image(arguments, ctx):
         bits.append(f"seed {res['seed']}")
     bits.append(f"[image {n}]")
     result_text = (
-        f"[image ok] " + " · ".join(bits) + "\n"
+        f"[image ok] " + " · ".join(bits) + evict_note + "\n"
         f"![{filename}](/api/attachments/{ref['id']})"
     )
     return ToolOutcome(

@@ -169,7 +169,7 @@ export default function App() {
   const [llamacppAux, setLlamacppAux] = useState({ mmproj: true, mtp: true, engram: true })
   const [launchFlags, setLaunchFlags] = useState({ ollama: '', llamacpp: '', lmstudio: '' })
   const [subagent, setSubagent] = useState({ model: '', think: 'off', baseUrl: '', profiles: [] })
-  const [diffusion, setDiffusion] = useState({ profiles: [] })
+  const [diffusion, setDiffusion] = useState({ profiles: [], evictMode: 'auto', vramBudgetMb: 0 })
   const [websearch, setWebsearch] = useState({ api: 'searxng', searxngUrl: '', braveKeySet: false })
   const [launchMsg, setLaunchMsg] = useState('')
   const [nudge, setNudge] = useState(null) // {content} — /build suggestion
@@ -545,6 +545,8 @@ export default function App() {
       })
       setDiffusion({
         profiles: Array.isArray(settingsRes.diffusion_profiles) ? settingsRes.diffusion_profiles : [],
+        evictMode: settingsRes.evict_orchestrator || 'auto',
+        vramBudgetMb: typeof settingsRes.vram_budget_mb === 'number' ? settingsRes.vram_budget_mb : 0,
       })
       setWebsearch({
         api: settingsRes.websearch_api || 'searxng',
@@ -2081,7 +2083,7 @@ export default function App() {
     if (updated) setConversations((prev) => prev.map((c) => (c.id === activeId ? updated : c)))
   }
 
-  async function saveSettings({ ollamaUrl, systemPrompt, systemPromptScope, temperature, contextLength, accent: newAccent, sandboxTools: sandboxPref, sandboxBackend: sandboxBackendPref, loadoutCasualModel, loadoutCodeModel, loadoutCasualCtx, loadoutCodeCtx, loadoutCasualThink, loadoutCodeThink, bgBrightness: newBrightness, bgContrast: newContrast, engine: newEngine, engineVulkan: vulkanPref, engineIgpu: igpuPref, workspaceRoot, activeProject, provider: newProvider, compatBaseUrl: newCompatUrl, compatApiKey: newCompatKey, compatMaxTokens: newCompatMax, launchProfiles: launchProfilesPref, disabledTools, launchLlamacppMmproj, launchLlamacppMtp, launchLlamacppEngram, launchFlags: launchFlagsPref, websearchApi: newWsApi, websearchSearxngUrl: newSearxUrl, websearchBraveKey: newBraveKey, subagentModel, subagentThink, subagentBaseUrl, subagentProfiles, diffusionProfiles }) {
+  async function saveSettings({ ollamaUrl, systemPrompt, systemPromptScope, temperature, contextLength, accent: newAccent, sandboxTools: sandboxPref, sandboxBackend: sandboxBackendPref, loadoutCasualModel, loadoutCodeModel, loadoutCasualCtx, loadoutCodeCtx, loadoutCasualThink, loadoutCodeThink, bgBrightness: newBrightness, bgContrast: newContrast, engine: newEngine, engineVulkan: vulkanPref, engineIgpu: igpuPref, workspaceRoot, activeProject, provider: newProvider, compatBaseUrl: newCompatUrl, compatApiKey: newCompatKey, compatMaxTokens: newCompatMax, launchProfiles: launchProfilesPref, disabledTools, launchLlamacppMmproj, launchLlamacppMtp, launchLlamacppEngram, launchFlags: launchFlagsPref, websearchApi: newWsApi, websearchSearxngUrl: newSearxUrl, websearchBraveKey: newBraveKey, subagentModel, subagentThink, subagentBaseUrl, subagentProfiles, diffusionProfiles, evictOrchestrator, vramBudgetMb }) {
     // Autosaved on every change (no Save button) — stay open, skip invalid
     // mid-typing values instead of failing the whole patch.
     const url = (ollamaUrl || '').trim()
@@ -2142,6 +2144,8 @@ export default function App() {
       ...(subagentBaseUrl === undefined || !((subagentBaseUrl || '').trim() === '' || /^https?:\/\//i.test((subagentBaseUrl || '').trim())) ? {} : { subagent_base_url: (subagentBaseUrl || '').trim() }),
       ...(subagentProfiles === undefined ? {} : { subagent_profiles: subagentProfiles }),
       ...(diffusionProfiles === undefined ? {} : { diffusion_profiles: diffusionProfiles }),
+      ...(evictOrchestrator === undefined ? {} : { evict_orchestrator: evictOrchestrator }),
+      ...(vramBudgetMb === undefined ? {} : { vram_budget_mb: vramBudgetMb }),
     })
     if (workspaceRoot !== undefined || activeProject !== undefined) {
       const s = await api.getSettings()
@@ -2173,6 +2177,13 @@ export default function App() {
     }
     if (diffusionProfiles !== undefined) {
       setDiffusion((d) => ({ ...d, profiles: diffusionProfiles }))
+    }
+    if (evictOrchestrator !== undefined || vramBudgetMb !== undefined) {
+      setDiffusion((d) => ({
+        ...d,
+        evictMode: evictOrchestrator !== undefined ? evictOrchestrator : d.evictMode,
+        vramBudgetMb: vramBudgetMb !== undefined ? vramBudgetMb : d.vramBudgetMb,
+      }))
     }
     if (launchLlamacppMmproj !== undefined || launchLlamacppMtp !== undefined || launchLlamacppEngram !== undefined) {
       setLlamacppAux((a) => ({
@@ -2473,6 +2484,8 @@ export default function App() {
             subagentBaseUrl={subagent.baseUrl}
             subagentProfiles={subagent.profiles}
             diffusionProfiles={diffusion.profiles}
+            evictOrchestrator={diffusion.evictMode}
+            vramBudgetMb={diffusion.vramBudgetMb}
             websearchApi={websearch.api}
             websearchSearxngUrl={websearch.searxngUrl}
             websearchBraveKeySet={websearch.braveKeySet}

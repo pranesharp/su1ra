@@ -46,6 +46,7 @@ import sandbox
 import store
 import tool_registry
 import updates
+import vram
 import workspace
 
 if os.name == "posix":
@@ -923,6 +924,8 @@ class SettingsUpdate(BaseModel):
     subagent_base_url: str | None = None
     subagent_profiles: list | None = None
     diffusion_profiles: list | None = None
+    evict_orchestrator: str | None = None
+    vram_budget_mb: int | None = None
     context_warn_pct: float | None = None
     context_fork_pct: float | None = None
     cap_overrides: dict | None = None
@@ -1983,6 +1986,8 @@ async def get_settings():
         "subagent_base_url": store.get_setting("subagent_base_url") or "",
         "subagent_profiles": agent_loop.load_subagent_profiles(),
         "diffusion_profiles": diffusion.load_diffusion_profiles(),
+        "evict_orchestrator": vram.evict_mode(),
+        "vram_budget_mb": vram.vram_budget_mb(),
         "context_warn_pct": agent_loop.context_warn_pct(),
         "context_fork_pct": agent_loop.context_fork_pct(),
         "workspace_root": str(workspace.root()),
@@ -2036,6 +2041,8 @@ async def update_settings(body: SettingsUpdate):
         and body.subagent_base_url is None
         and body.subagent_profiles is None
         and body.diffusion_profiles is None
+        and body.evict_orchestrator is None
+        and body.vram_budget_mb is None
         and body.context_warn_pct is None
         and body.context_fork_pct is None
         and body.cap_overrides is None
@@ -2192,6 +2199,18 @@ async def update_settings(body: SettingsUpdate):
         except ValueError as exc:
             raise HTTPException(422, str(exc))
         store.set_setting("diffusion_profiles", json.dumps(clean))
+    if body.evict_orchestrator is not None:
+        # auto | always | never — VRAM-aware orchestrator eviction
+        try:
+            store.set_setting("evict_orchestrator", vram.clean_evict_mode(body.evict_orchestrator))
+        except ValueError as exc:
+            raise HTTPException(422, str(exc))
+    if body.vram_budget_mb is not None:
+        # 0 = auto-detect total VRAM minus ~1 GB headroom
+        try:
+            store.set_setting("vram_budget_mb", str(vram.clean_budget_mb(body.vram_budget_mb)))
+        except ValueError as exc:
+            raise HTTPException(422, str(exc))
     if body.context_warn_pct is not None or body.context_fork_pct is not None:
         # context conservation thresholds: 0 < warn < fork <= 1 (fractions of
         # the effective window). Validated as a pair so warn can never sit

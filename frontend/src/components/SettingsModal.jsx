@@ -165,7 +165,7 @@ function ModelSelect({ label, value, onChange, models }) {
   )
 }
 
-export default function SettingsModal({ status, conversation, accent, sandboxTools, sandboxBackend, model, models, loadout, view, onViewChange, bgBrightness, bgContrast, engine, engineVulkan, engineIgpu, provider, compatBaseUrl, compatApiKeySet, compatMaxTokens, launchProfiles, llamacppAux, launchFlags, subagentModel, subagentThink, subagentBaseUrl, subagentProfiles, diffusionProfiles, onLaunched, workspace, defaultSystemPrompt, defaultSystemPromptCasual, mode, onSave, onClose, onOpenModels, onOpenExtensions, onServerChanged, onLaunchServer, websearchApi, websearchSearxngUrl, websearchBraveKeySet }) {
+export default function SettingsModal({ status, conversation, accent, sandboxTools, sandboxBackend, model, models, loadout, view, onViewChange, bgBrightness, bgContrast, engine, engineVulkan, engineIgpu, provider, compatBaseUrl, compatApiKeySet, compatMaxTokens, launchProfiles, llamacppAux, launchFlags, subagentModel, subagentThink, subagentBaseUrl, subagentProfiles, diffusionProfiles, evictOrchestrator, vramBudgetMb, onLaunched, workspace, defaultSystemPrompt, defaultSystemPromptCasual, mode, onSave, onClose, onOpenModels, onOpenExtensions, onServerChanged, onLaunchServer, websearchApi, websearchSearxngUrl, websearchBraveKeySet }) {
   const [ollamaUrl, setOllamaUrl] = useState(status?.url || 'http://localhost:11434')
   // which SERVER su1ra talks to (ollama native | any OpenAI-compatible /v1).
   // NOT the `engine` prop below — that stays the ollama DEVICE selector.
@@ -198,6 +198,8 @@ export default function SettingsModal({ status, conversation, accent, sandboxToo
   const [subBaseUrl, setSubBaseUrl] = useState(subagentBaseUrl || '')
   const [subProfiles, setSubProfiles] = useState(Array.isArray(subagentProfiles) ? subagentProfiles : [])
   const [diffProfiles, setDiffProfiles] = useState(Array.isArray(diffusionProfiles) ? diffusionProfiles : [])
+  const [evictMode, setEvictMode] = useState(evictOrchestrator || 'auto')
+  const [vramBudget, setVramBudget] = useState(String(vramBudgetMb ?? 0))
 
   // the backend requires a label on every profile — a freshly added row is an
   // incomplete draft until the user types one, so never PATCH it (422).
@@ -230,7 +232,7 @@ export default function SettingsModal({ status, conversation, accent, sandboxToo
     if (immediate) commitNow({ diffusionProfiles: validDiffProfiles(next) })
   }
   function addDiffProfile() {
-    const next = [...diffProfiles, { label: '', kind: 'openai_images', base_url: '', model: '', workflow: '', api_key: '', description: '' }]
+    const next = [...diffProfiles, { label: '', kind: 'openai_images', base_url: '', model: '', workflow: '', api_key: '', vram_mb: 0, description: '' }]
     setDiffProfiles(next)
     commitNow({ diffusionProfiles: validDiffProfiles(next) })
   }
@@ -557,6 +559,8 @@ export default function SettingsModal({ status, conversation, accent, sandboxToo
           subagentBaseUrl: subBaseUrl.trim(),
           subagentProfiles: validSubProfiles(subProfiles),
           diffusionProfiles: validDiffProfiles(diffProfiles),
+          evictOrchestrator: evictMode,
+          vramBudgetMb: parseInt(vramBudget, 10) || 0,
         }
   }
   const buildRef = useRef(buildPayload)
@@ -979,6 +983,17 @@ export default function SettingsModal({ status, conversation, accent, sandboxToo
                 onChange={(e) => updateDiffProfile(idx, { api_key: e.target.value })}
               />
             </label>
+            <label>
+              <span>VRAM footprint in MB (0 = unknown — used by the eviction budget)</span>
+              <input
+                type="text"
+                inputMode="numeric"
+                spellCheck={false}
+                value={p.vram_mb ?? 0}
+                placeholder="0"
+                onChange={(e) => updateDiffProfile(idx, { vram_mb: parseInt(e.target.value, 10) || 0 })}
+              />
+            </label>
           </div>
         ))}
         <button
@@ -990,6 +1005,25 @@ export default function SettingsModal({ status, conversation, accent, sandboxToo
         >
           [ + add diffusion profile ]
         </button>
+        <label>
+          <span>Orchestrator eviction around image / sub-agent calls</span>
+          <select value={evictMode} onChange={(e) => { setEvictMode(e.target.value); commitNow({ evictOrchestrator: e.target.value }) }} style={{ width: '100%' }}>
+            <option value="auto">auto — evict only when the models exceed the VRAM budget</option>
+            <option value="always">always — evict before every local image / sub-agent call</option>
+            <option value="never">never — keep the orchestrator resident</option>
+          </select>
+        </label>
+        <label>
+          <span>VRAM budget in MB (0 = auto-detect total VRAM minus ~1 GB headroom)</span>
+          <input
+            type="text"
+            inputMode="numeric"
+            spellCheck={false}
+            value={vramBudget}
+            placeholder="0"
+            onChange={(e) => setVramBudget(e.target.value)}
+          />
+        </label>
         <label>
           <span>System prompt ({mode} mode{showingDefault ? ' default' : ' — this chat only'})</span>
           <textarea

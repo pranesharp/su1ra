@@ -3267,3 +3267,52 @@ uncommitted).
   checks only.
 - No attachment copy on fork (by design, v1); the fork's own summary file
   starts empty (the source chat's file is what seeds it).
+
+# Su1ra work session — 2026-12-29 (VRAM-aware orchestrator eviction)
+
+## Shipped this session (working tree, uncommitted)
+- `backend/vram.py` (new): `evict_orchestrator` (auto|always|never, default auto)
+  + `vram_budget_mb` (0 = nvidia-smi total − 1 GB headroom) settings,
+  `clean_evict_mode` / `clean_budget_mb` (422 on junk), the `decide()` table
+  (never / remote / always / auto-over-budget), `is_local_url` +
+  `engine_is_local`, `orchestrator_size_mb` (matching GGUF size, else 0),
+  `evict()` (engine.unload when the verb exists, else `ollama.unload_model`
+  keep_alive 0) and the `evict_for_diffusion` / `evict_for_subagent` wrappers.
+- `backend/agent_loop.py`: `_generate_image` evicts before the adapter call and
+  appends `· orchestrator evicted (~N MB)` to the `[image ok]` row;
+  `run_subagent` evicts when the sub-agent shares the parent engine with a
+  different model and adds `[orchestrator evicted — reloads on the next round]`
+  under the subagent header (`_format_subagent_result(evict_note=...)`).
+- `backend/diffusion.py`: optional profile `vram_mb` (0 = unknown, 1 TB cap,
+  422 on junk) + `vram: N MB` in `diffusion_profiles_text()`.
+- `backend/main.py`: `SettingsUpdate.evict_orchestrator` / `vram_budget_mb`,
+  GET /api/settings returns both, PATCH validates (422) and stores.
+- `frontend/src/components/SettingsModal.jsx`: eviction select + VRAM budget
+  input in the diffusion section, `vram_mb` field per diffusion profile row,
+  payload keys `evictOrchestrator` / `vramBudgetMb`.
+- `frontend/src/App.jsx`: `diffusion` state carries `evictMode`/`vramBudgetMb`,
+  `saveSettings` sends `evict_orchestrator` / `vram_budget_mb`, props to
+  SettingsModal.
+- `report/report/repro-vram-evict.py` (new harness), AGENTS.md section +
+  layout bullet, fplan item marked BUILT.
+
+## Verification
+- `repro-vram-evict.py`: 0 FAIL (settings + profile 422s/round-trips, `decide`
+  table, `is_local_url`/`engine_is_local`, e2e generate_image per setting with
+  an unload spy, run_subagent same/different model + different engine,
+  frontend source checks).
+- No regressions: `repro-diffusion.py`, `repro-subagent.py`,
+  `repro-context-fork.py`, `repro-extensions-builtins.py`,
+  `repro-agent-loop.py` all ALL CHECKS PASSED.
+- `npm run build` OK (`dist/assets/index-B0IxE2w1.js`).
+
+## Not verified / deferred
+- No real diffusion server or GPU was exercised: the unload path is proven with
+  a spy engine, and `total_vram_mb()` (nvidia-smi) was not observed returning a
+  real number in this session.
+- Vision-aware tool result deferred: a tool row cannot carry an `images` field
+  (the tool role has no image channel), so including the generated image would
+  mean re-sending it as a user message — out of scope here.
+- `image_start` / `image_done` events deferred: `execute_tool` emits no events.
+- The reload time is not measured (`· orchestrator reloaded (8.2s)` not
+  implemented); the tool row only reports the eviction and its size estimate.

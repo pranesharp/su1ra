@@ -35,6 +35,7 @@ MAX_URL_CHARS = 500
 MAX_MODEL_CHARS = 200
 MAX_WORKFLOW_CHARS = 20000
 MAX_API_KEY_CHARS = 500
+MAX_VRAM_MB = 1024 * 1024
 MAX_PROMPT_CHARS = 4000
 MAX_NEGATIVE_CHARS = 2000
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
@@ -58,6 +59,19 @@ def _clean_base_url(raw):
     if v and not v.lower().startswith(("http://", "https://")):
         raise ValueError(f"base_url must be an http(s) URL (got {v[:60]!r})")
     return v[:MAX_URL_CHARS]
+
+
+def _clean_vram_mb(raw):
+    """Optional per-profile VRAM footprint in MB (0/absent = unknown)."""
+    if raw in (None, ""):
+        return 0
+    try:
+        v = int(round(float(raw)))
+    except (TypeError, ValueError):
+        raise ValueError(f"vram_mb must be a number of MB (got {raw!r})")
+    if v < 0 or v > MAX_VRAM_MB:
+        raise ValueError(f"vram_mb must be between 0 and {MAX_VRAM_MB} (0 = unknown)")
+    return v
 
 
 def clean_diffusion_profiles(raw):
@@ -93,6 +107,10 @@ def clean_diffusion_profiles(raw):
             base_url = _clean_base_url(p.get("base_url"))
         except ValueError as exc:
             raise ValueError(f"profile {label!r}: {exc}")
+        try:
+            vram_mb = _clean_vram_mb(p.get("vram_mb"))
+        except ValueError as exc:
+            raise ValueError(f"profile {label!r}: {exc}")
         clean.append({
             "label": label,
             "kind": kind,
@@ -100,6 +118,7 @@ def clean_diffusion_profiles(raw):
             "model": str(p.get("model") or "").strip()[:MAX_MODEL_CHARS],
             "workflow": str(p.get("workflow") or "").strip()[:MAX_WORKFLOW_CHARS],
             "api_key": str(p.get("api_key") or "").strip()[:MAX_API_KEY_CHARS],
+            "vram_mb": vram_mb,
             "description": str(p.get("description") or "").strip()[:MAX_DESC_CHARS],
         })
     return clean
@@ -161,6 +180,8 @@ def diffusion_profiles_text():
         bits.append(f"server: {p['base_url'] or 'no base_url set'}")
         if p.get("model"):
             bits.append(f"model: {p['model']}")
+        if p.get("vram_mb"):
+            bits.append(f"vram: {p['vram_mb']} MB")
         lines.append(f"- {p['label']} — " + " · ".join(bits))
     return "\n".join(lines)
 

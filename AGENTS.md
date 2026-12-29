@@ -69,6 +69,12 @@ report/report/session-log.md; multi-engine sections added 2026-12-19.)
   model count + found/not listed, and the honest Phase 1/2 note for a1111/
   comfy). `clean_probe_target` validates kind + http(s) base_url → 422.
   Harness: `report/report/repro-diffusion.py`.
+- `backend/vram.py` — VRAM-aware orchestrator eviction (2026-12-29): settings
+  `evict_orchestrator` (auto|always|never) + `vram_budget_mb` (0 = nvidia-smi
+  total − 1 GB), `decide()` table, `is_local_url`/`engine_is_local`,
+  `orchestrator_size_mb` (GGUF size), `evict()` (engine.unload else
+  ollama.unload_model) and the `evict_for_diffusion` / `evict_for_subagent`
+  wrappers used by agent_loop. Harness: `report/report/repro-vram-evict.py`.
 - `backend/runner.py` — tool-run executor (30s timeout, 2000-line/1MB caps); also owns
   the ONE python resolver `python_exe()` (main.py's editor `python_exe` is a thin
   alias) + `child_spawn_kwargs()` (CREATE_NO_WINDOW on nt) — use both for any child spawn
@@ -524,6 +530,53 @@ report/report/session-log.md; multi-engine sections added 2026-12-19.)
   numbering + attachment linking, /api/chat wire guidance + disabled,
   /api/diffusion/test probe (ok/fallback/500/non-JSON/unreachable/a1111/
   comfy/422s), frontend source + built-bundle checks).
+
+## VRAM-aware orchestrator eviction (2026-12-29)
+
+- **`backend/vram.py`** (new): the eviction decision + the unload call, reused by
+  `agent_loop._generate_image` and `run_subagent`. Settings `evict_orchestrator`
+  = `auto | always | never` (default `auto`, `clean_evict_mode` → 422 on junk,
+  junk setting degrades to auto) and `vram_budget_mb` (0/absent = auto-detect
+  total VRAM from `nvidia-smi --query-gpu=memory.total` minus `HEADROOM_MB`
+  (1024); `clean_budget_mb` caps at 1 TB). `decide(mode, local=, budget_mb=,
+  orchestrator_mb=, incoming_mb=) -> (bool, reason)` is the ONE decision table:
+  never → no; remote → no; always → yes; auto → yes only when
+  orch + incoming > budget (no budget known → no). `is_local_url` treats
+  localhost/loopback/0.0.0.0/private ranges/bare hostnames/`*.local|lan|internal|
+  home.arpa`/empty as local; `engine_is_local(engine)` uses the engine's
+  `base_url` else the `ollama_url` setting. `orchestrator_size_mb(model)` =
+  the matching GGUF file size (launch_profiles `_all_ggufs`), else 0.
+  `evict(model, engine)` uses `engine.unload` when `verb_caps()["unload"]`,
+  else `ollama.unload_model` (keep_alive: 0); returns
+  `{ok, model, freed_mb, error?}` and never raises.
+- **Diffusion:** `evict_for_diffusion(profile, ctx)` runs before the adapter
+  call, skips a non-local `base_url`, and appends `· orchestrator evicted
+  (~N MB)` to the `[image ok]` row. Diffusion profiles gain an optional
+  `vram_mb` (0 = unknown, `diffusion.MAX_VRAM_MB` cap, 422 on junk) that feeds
+  the auto budget; `diffusion_profiles_text()` lists `vram: N MB`.
+- **Sub-agent:** `evict_for_subagent(ctx, sub_engine, sub_model)` evicts only
+  when the sub-agent shares the parent's engine object (`sub_engine is
+  ctx.engine`), the model differs, and that engine is local; the note lands as
+  a `[orchestrator evicted — reloads on the next round]` line under the
+  `[subagent · ...]` header (`_format_subagent_result(evict_note=...)`).
+- **Reload:** nothing special after the tool returns — the tool result is
+  appended to `working` and the loop calls the engine again, so llama.cpp /
+  Ollama reload the orchestrator on demand.
+- **Settings UI:** SettingsModal's diffusion section gains an eviction select
+  (`auto|always|never`, commits immediately) + a VRAM budget input; each
+  diffusion profile row gains a `vram_mb` field. App.jsx `diffusion` state
+  carries `evictMode`/`vramBudgetMb` and the payload sends
+  `evict_orchestrator` / `vram_budget_mb`.
+- **NOT done:** the vision-aware tool result (an image in a tool row needs an
+  `images` field on the tool message, which the tool role does not carry —
+  it would mean re-sending the image as a user message) and
+  `image_start`/`image_done` events (the dispatch layer emits no events).
+  No real diffusion server or GPU was exercised — the unload path is verified
+  with a spy engine.
+- Harness: `report/report/repro-vram-evict.py` (settings + profile 422s and
+  round-trips, `decide` table, `is_local_url`/`engine_is_local`, e2e
+  generate_image per setting with an unload spy, run_subagent same/different
+  model + different engine, frontend source checks).
 
 ## Context conservation — AGENTS.md summary + 99% fork (2026-12-29)
 
