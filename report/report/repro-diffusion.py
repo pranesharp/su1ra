@@ -90,7 +90,7 @@ def make_png(w, h):
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
 
 
-STUB = {"mode": "ok", "requests": [], "png": b"", "gets": [], "get_mode": "ok"}
+STUB = {"mode": "ok", "requests": [], "png": b"", "gets": [], "get_mode": "ok", "sd_state": "configured"}
 
 
 class StubHandler(BaseHTTPRequestHandler):
@@ -100,7 +100,8 @@ class StubHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         STUB["gets"].append({"path": self.path, "headers": dict(self.headers)})
         mode = STUB["get_mode"]
-        if mode == "404models" and self.path.endswith("/models"):
+        if mode == "404models" and (self.path.endswith("/models")
+                                    or self.path.endswith("/sdcpp/v1/models/status")):
             self.send_response(404)
             self.send_header("Content-Type", "text/plain")
             self.end_headers()
@@ -118,7 +119,23 @@ class StubHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b"<html>not json</html>")
             return
-        if self.path.endswith("/models"):
+        if self.path.endswith("/sdcpp/v1/models/status"):
+            payload = {
+                "error": None,
+                "models": {"diffusion_model": "diffusion_models/z-image-turbo-Q4_K_M.gguf",
+                           "llm": "text_encoders/Qwen3-4B-Q4_K_M.gguf",
+                           "vae": "vae/diffusion_pytorch_model.safetensors"},
+                "recipe": "z-image-turbo",
+                "state": STUB.get("sd_state", "configured"),
+            }
+        elif self.path.endswith("/sdcpp/v1/recipes"):
+            payload = {"errors": [], "recipes": [
+                {"id": "z-image-turbo", "name": "Z-Image Turbo",
+                 "defaults": {"cfg_scale": 1, "height": 1024, "sampling_method": "euler",
+                              "steps": 9, "width": 1024}},
+                {"id": "other", "name": "Other", "defaults": {"steps": 20}},
+            ]}
+        elif self.path.endswith("/models"):
             payload = {"object": "list", "data": [{"id": "sdxl-test"}, {"id": "other-model"}]}
         elif self.path.endswith("/sdapi/v1/sd-models"):
             payload = [{"title": "sdxl-test"}]
@@ -150,6 +167,15 @@ class StubHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "text/plain")
             self.end_headers()
             self.wfile.write(b"boom: model not loaded")
+            return
+        if mode == "http503":
+            out = json.dumps({"code": "model_not_loaded",
+                              "error": "No current model is configured"}).encode()
+            self.send_response(503)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
             return
         if mode == "http404empty":
             self.send_response(404)
@@ -202,6 +228,7 @@ def last_req():
 def reset_stub(mode="ok"):
     STUB["mode"] = mode
     STUB["get_mode"] = "ok"
+    STUB["sd_state"] = "configured"
     STUB["requests"].clear()
     STUB["gets"].clear()
 
@@ -492,6 +519,69 @@ check("profile timeout_s round-trips (600) + default 0 when absent",
 store.set_setting("diffusion_profiles", json.dumps([profile("T", timeout_s=600)]))
 check("profiles text shows the timeout when set",
       "timeout: 600s" in diffusion.diffusion_profiles_text(), diffusion.diffusion_profiles_text()[:200])
+# per-profile steps: 0/absent = server default, 1-100, sent when the model
+# does not pass its own steps
+reset_stub()
+asyncio.run(diffusion.generate_image(profile("StepsProf", steps=8), prompt="x"))
+b_steps = last_req().get("body", {})
+check("adapter: profile steps used as the default when the model passes none",
+      b_steps.get("steps") == 8, str(b_steps))
+reset_stub()
+asyncio.run(diffusion.generate_image(profile("StepsProf", steps=8), prompt="x", steps=20))
+b_steps2 = last_req().get("body", {})
+check("adapter: per-call steps overrides the profile default",
+      b_steps2.get("steps") == 20, str(b_steps2))
+reset_stub()
+asyncio.run(diffusion.generate_image(profile("NoSteps"), prompt="x"))
+check("adapter: no profile steps + no arg -> steps omitted from the body",
+      "steps" not in last_req().get("body", {}), str(last_req().get("body", {})))
+try:
+    diffusion.clean_diffusion_profiles([profile("Bad", steps=500)])
+    check("profile steps cap -> ValueError", False)
+except ValueError as exc:
+    check("profile steps cap -> ValueError (max 100)", "steps must be between 0 and 100" in str(exc), str(exc))
+try:
+    diffusion.clean_diffusion_profiles([profile("Bad", steps="abc")])
+    check("profile steps non-number -> ValueError", False)
+except ValueError as exc:
+    check("profile steps non-number -> ValueError", "steps must be a number" in str(exc), str(exc))
+cleaned_st = diffusion.clean_diffusion_profiles([profile("S", steps=8)])[0]
+check("profile steps round-trips (8) + default 0 when absent",
+      cleaned_st.get("steps") == 8
+      and diffusion.clean_diffusion_profiles([profile("S")])[0].get("steps") == 0, str(cleaned_st))
+store.set_setting("diffusion_profiles", json.dumps([profile("S", steps=8)]))
+check("profiles text shows steps when set",
+      "steps: 8" in diffusion.diffusion_profiles_text(), diffusion.diffusion_profiles_text()[:200])
+reset_stub()
+# sd-server model status: best-effort probe of /sdcpp/v1/models/status
+st = asyncio.run(diffusion.sd_server_status(profile("SD", base_url=BASE)))
+check("sd status: reads recipe + models + recipe defaults from /sdcpp/v1/*",
+      st and st.get("recipe") == "z-image-turbo" and st.get("state") == "configured"
+      and st.get("models", {}).get("diffusion_model", "").endswith("z-image-turbo-Q4_K_M.gguf")
+      and st.get("defaults", {}).get("steps") == 9
+      and st.get("defaults", {}).get("cfg_scale") == 1
+      and st.get("defaults", {}).get("sampling_method") == "euler", str(st))
+check("sd status: a base_url with /v1 is stripped back to the server root",
+      any(g["path"] == "/sdcpp/v1/models/status" for g in STUB["gets"]), str(STUB["gets"]))
+st_text = diffusion.sd_status_text(st)
+check("sd status text names recipe + state + model + defaults",
+      "recipe z-image-turbo" in st_text and "state configured" in st_text
+      and "z-image-turbo-Q4_K_M.gguf" in st_text and "steps 9" in st_text
+      and "cfg 1" in st_text and "sampler euler" in st_text, st_text)
+reset_stub()
+STUB["get_mode"] = "404models"
+check("sd status: a non-sd-server (404) returns None, never raises",
+      asyncio.run(diffusion.sd_server_status(profile("Other", base_url=BASE))) is None)
+reset_stub()
+# 503 model_not_loaded: sd-server status says not configured -> clear message
+reset_stub("http503")
+STUB["sd_state"] = "unconfigured"
+try:
+    asyncio.run(diffusion.generate_image(profile("SD", base_url=BASE), prompt="x"))
+    check("adapter: 503 model_not_loaded -> clear no-model-loaded error", False)
+except diffusion.DiffusionError as exc:
+    check("adapter: 503 model_not_loaded -> clear no-model-loaded error",
+          "no model loaded" in str(exc) and "state unconfigured" in str(exc), str(exc)[:200])
 reset_stub()
 try:
     asyncio.run(diffusion.generate_image(profile("Dead", base_url=f"http://127.0.0.1:{DEAD_PORT}/v1"), prompt="x"))
@@ -548,7 +638,11 @@ check("execute_tool: exit 0 + [image ok] header",
       lines[0])
 check("execute_tool: header carries seed + [image 1] label",
       "seed 42" in lines[0] and "[image 1]" in lines[0], lines[0])
-m = re.match(r"^!\[generated-1\.png\]\(/api/attachments/(\d+)\)$", lines[1] if len(lines) > 1 else "")
+m = None
+for ln in lines[1:]:
+    m = re.match(r"^!\[generated-1\.png\]\(/api/attachments/(\d+)\)$", ln)
+    if m:
+        break
 check("execute_tool: markdown link line with the attachment id", m is not None, lines[1] if len(lines) > 1 else "")
 aid = int(m.group(1)) if m else 0
 ref = store.get_attachment(aid) if aid else None

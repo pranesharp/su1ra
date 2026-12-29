@@ -595,7 +595,7 @@ TOOLS = [
                     "negative_prompt": {"type": "string", "description": "What to avoid (e.g. 'blurry, text, watermark')"},
                     "width": {"type": "integer", "description": "Image width in pixels (64-2048, default 1024)"},
                     "height": {"type": "integer", "description": "Image height in pixels (64-2048, default 1024)"},
-                    "steps": {"type": "integer", "description": "Sampling steps (1-100; omit for the server default)"},
+                    "steps": {"type": "integer", "description": "Sampling steps (1-100; omit for the profile/server default)"},
                     "cfg": {"type": "number", "description": "Classifier-free guidance scale (omit for the server default)"},
                     "seed": {"type": "integer", "description": "Random seed for reproducibility (omit for random)"},
                     "sampler": {"type": "string", "description": "Sampler name (e.g. euler, euler_a, dpmpp_2m, ddim; omit for the server/profile default)"},

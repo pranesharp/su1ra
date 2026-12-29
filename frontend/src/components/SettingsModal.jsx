@@ -232,7 +232,7 @@ export default function SettingsModal({ status, conversation, accent, sandboxToo
     if (immediate) commitNow({ diffusionProfiles: validDiffProfiles(next) })
   }
   function addDiffProfile() {
-    const next = [...diffProfiles, { label: '', kind: 'openai_images', base_url: '', model: '', workflow: '', api_key: '', vram_mb: 0, timeout_s: 0, sampler: '', scheduler: '', description: '' }]
+    const next = [...diffProfiles, { label: '', kind: 'openai_images', base_url: '', model: '', workflow: '', api_key: '', vram_mb: 0, timeout_s: 0, steps: 0, sampler: '', scheduler: '', description: '' }]
     setDiffProfiles(next)
     commitNow({ diffusionProfiles: validDiffProfiles(next) })
   }
@@ -1003,6 +1003,17 @@ export default function SettingsModal({ status, conversation, accent, sandboxToo
                 value={p.timeout_s ?? 0}
                 placeholder="0"
                 onChange={(e) => updateDiffProfile(idx, { timeout_s: parseInt(e.target.value, 10) || 0 })}
+              />
+            </label>
+            <label>
+              <span>Steps (0 = server default — e.g. 8 for a turbo model, 20-30 for a normal one)</span>
+              <input
+                type="text"
+                inputMode="numeric"
+                spellCheck={false}
+                value={p.steps ?? 0}
+                placeholder="0"
+                onChange={(e) => updateDiffProfile(idx, { steps: parseInt(e.target.value, 10) || 0 })}
               />
             </label>
             <label>

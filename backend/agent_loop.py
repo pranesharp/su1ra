@@ -955,6 +955,8 @@ async def _generate_image(arguments, ctx):
     bits = [filename, f"{res['width']}x{res['height']}", f"{res['elapsed']:g}s"]
     if res.get("seed") is not None:
         bits.append(f"seed {res['seed']}")
+    if res.get("steps") is not None:
+        bits.append(f"steps {res['steps']}")
     if res.get("sampler"):
         bits.append(f"sampler {res['sampler']}")
     if res.get("scheduler"):
@@ -963,8 +965,14 @@ async def _generate_image(arguments, ctx):
     ctx.events.append({"image_done": {
         "ok": True, "filename": filename, "elapsed": res["elapsed"],
     }})
+    sd_status = await diffusion.sd_server_status(profile)
+    sd_line = ""
+    if sd_status:
+        sd_text = diffusion.sd_status_text(sd_status)
+        if sd_text:
+            sd_line = f"\n[server model: {sd_text}]"
     result_text = (
-        f"[image ok] " + " · ".join(bits) + evict_note + "\n"
+        f"[image ok] " + " · ".join(bits) + evict_note + sd_line + "\n"
         f"![{filename}](/api/attachments/{ref['id']})"
     )
     return ToolOutcome(
@@ -972,6 +980,7 @@ async def _generate_image(arguments, ctx):
             "attachment_id": ref["id"], "filename": filename,
             "width": res["width"], "height": res["height"],
             "seed": res.get("seed"), "elapsed": res["elapsed"],
+            "steps": res.get("steps"),
             "sampler": res.get("sampler"), "scheduler": res.get("scheduler"),
             "profile": profile["label"],
         }},

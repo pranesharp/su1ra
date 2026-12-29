@@ -3498,3 +3498,34 @@ and left `frontend/dist` with only `fonts/` — rebuilt the frontend first.
 - Output: 30,859,025 bytes, ProductVersion 0.3.3, SHA256
   `01dd120ab5d66c75f2ed9742a1d913c013b553ff94bee760179a90adf2521a68`.
 - Not uploaded to the GitHub release.
+
+
+# 2026-12-29 — diffusion profile steps field + sd-server model awareness
+
+- `diffusion_profiles` entries gain `steps` (0 = server default, 1-100;
+  `_clean_steps`, validated, shown in the profile listing, editable in
+  Settings → Diffusion profiles). Resolution: per-call `steps` arg > profile
+  `steps` > omitted (server default). Result header/result dict echo `steps N`.
+- `sd_server_status(profile)` (best-effort, never raises): GET
+  `{root}/sdcpp/v1/models/status` (a base_url ending in `/v1` is stripped back
+  to the root via `_sd_base`), plus the matching recipe's defaults from
+  `/sdcpp/v1/recipes`; returns `{ok, state, recipe, models, defaults}` or None
+  for non-sd-server (404/405/non-JSON/unreachable). `sd_status_text()` renders
+  `recipe X · state Y · model … · defaults: steps 9, cfg 1, sampler euler,
+  1024x1024`.
+- `generate_image`: on a 503/`model_not_loaded` (or any adapter error) it asks
+  `sd_server_status`; when the state is not `configured` the error says
+  "the diffusion server has no model loaded (state unconfigured) — load a model
+  in the diffusion server (or its WebUI) first; …" instead of a raw HTTP error.
+  Successful tool rows append `[server model: …]` when the probe answers.
+- Harness `repro-diffusion.py`: ALL CHECKS PASSED, 154 PASS (added steps
+  default/override/omitted/cap/non-number/round-trip/listing, sd_server_status
+  reads recipe/models/defaults, /v1 strip, sd_status_text, 404 → None, 503
+  unconfigured → clear message; stub gained `http503` + 404 for the status
+  path; markdown link line found by regex over all lines). `yarn build` OK
+  (`dist/assets/index-zvbAevZA.js`).
+- Installer rebuilt 20:43: 30,862,434 bytes, ProductVersion 0.3.3, SHA256
+  `dcbabc158543e91c97e87e69256f510cfbae7361e1cb9e2ab3428f4236d253d9`. Not
+  uploaded.
+- Unchecked against a live sd-server render (server was flaky/unresponsive
+  this session); the probe was verified against the stub only.

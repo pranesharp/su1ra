@@ -92,6 +92,21 @@ def _clean_timeout_s(raw):
     return v
 
 
+def _clean_steps(raw):
+    """Optional per-profile sampling steps (0/absent = the server default).
+    Sent as `steps` in the images/generations body when the model does not
+    pass its own."""
+    if raw in (None, ""):
+        return 0
+    try:
+        v = int(round(float(raw)))
+    except (TypeError, ValueError):
+        raise ValueError(f"steps must be a number (got {raw!r})")
+    if v < 0 or v > MAX_STEPS:
+        raise ValueError(f"steps must be between 0 and {MAX_STEPS} (0 = server default)")
+    return v
+
+
 def _clean_sampler(raw):
     """Optional per-profile sampler name (e.g. 'euler', 'dpmpp_2m'). Empty =
     the server default. Sent as `sampler` in the images/generations body."""
@@ -156,6 +171,10 @@ def clean_diffusion_profiles(raw):
         except ValueError as exc:
             raise ValueError(f"profile {label!r}: {exc}")
         try:
+            steps = _clean_steps(p.get("steps"))
+        except ValueError as exc:
+            raise ValueError(f"profile {label!r}: {exc}")
+        try:
             sampler = _clean_sampler(p.get("sampler"))
         except ValueError as exc:
             raise ValueError(f"profile {label!r}: {exc}")
@@ -172,6 +191,7 @@ def clean_diffusion_profiles(raw):
             "api_key": str(p.get("api_key") or "").strip()[:MAX_API_KEY_CHARS],
             "vram_mb": vram_mb,
             "timeout_s": timeout_s,
+            "steps": steps,
             "sampler": sampler,
             "scheduler": scheduler,
             "description": str(p.get("description") or "").strip()[:MAX_DESC_CHARS],
@@ -239,6 +259,8 @@ def diffusion_profiles_text():
             bits.append(f"vram: {p['vram_mb']} MB")
         if p.get("timeout_s"):
             bits.append(f"timeout: {p['timeout_s']}s")
+        if p.get("steps"):
+            bits.append(f"steps: {p['steps']}")
         if p.get("sampler"):
             bits.append(f"sampler: {p['sampler']}")
         if p.get("scheduler"):
@@ -304,6 +326,101 @@ def _sniff_image(data):
         "the server returned data that is not a recognised image (PNG/JPEG/WEBP/GIF/BMP) — "
         "check the profile's base_url and model"
     )
+
+
+def _sd_base(base):
+    """The server root for sd-server's own /sdcpp/v1/* endpoints. A bare
+    host:port (no path) is the root; a base_url that already carries /v1 is
+    stripped back to the root so /sdcpp/v1/... is not doubled."""
+    b = (base or "").rstrip("/")
+    if b.endswith("/v1"):
+        b = b[:-3]
+    return b
+
+
+async def sd_server_status(profile, timeout=PROBE_TIMEOUT):
+    """Best-effort sd-server (stable-diffusion.cpp) model status.
+
+    sd-server exposes its loaded recipe at GET {root}/sdcpp/v1/models/status:
+    {recipe, models: {diffusion_model, llm, vae}, state: configured|...}.
+    Returns {ok, state, recipe, models, defaults} or None when the server is
+    not sd-server (404/405/non-JSON) or unreachable — never raises, never
+    blocks generation. `defaults` comes from GET {root}/sdcpp/v1/recipes
+    (the matching recipe's steps/cfg/sampler/size) when available."""
+    base = (profile or {}).get("base_url") or ""
+    if not base:
+        return None
+    root = _sd_base(base)
+    headers = {}
+    if profile.get("api_key"):
+        headers["Authorization"] = f"Bearer {profile['api_key']}"
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=min(timeout, 3.0))) as c:
+            resp = await c.get(root + "/sdcpp/v1/models/status", headers=headers)
+            if resp.status_code != 200:
+                return None
+            try:
+                data = resp.json()
+            except ValueError:
+                return None
+            if not isinstance(data, dict):
+                return None
+            state = str(data.get("state") or "").strip()
+            recipe = str(data.get("recipe") or "").strip()
+            models = data.get("models") if isinstance(data.get("models"), dict) else {}
+            out = {
+                "ok": True,
+                "state": state,
+                "recipe": recipe,
+                "models": {str(k): str(v) for k, v in models.items() if v},
+                "defaults": {},
+            }
+            if recipe:
+                try:
+                    r2 = await c.get(root + "/sdcpp/v1/recipes", headers=headers)
+                    if r2.status_code == 200:
+                        rdata = r2.json()
+                        items = rdata.get("recipes") if isinstance(rdata, dict) else None
+                        if isinstance(items, list):
+                            for it in items:
+                                if isinstance(it, dict) and str(it.get("id") or "") == recipe:
+                                    d = it.get("defaults")
+                                    if isinstance(d, dict):
+                                        out["defaults"] = d
+                                    break
+                except (httpx.HTTPError, ValueError):
+                    pass
+            return out
+    except httpx.HTTPError:
+        return None
+
+
+def sd_status_text(status):
+    """One-line human summary of an sd_server_status() result ('' when None)."""
+    if not status:
+        return ""
+    bits = []
+    if status.get("recipe"):
+        bits.append(f"recipe {status['recipe']}")
+    if status.get("state"):
+        bits.append(f"state {status['state']}")
+    models = status.get("models") or {}
+    if models.get("diffusion_model"):
+        bits.append(f"model {models['diffusion_model']}")
+    d = status.get("defaults") or {}
+    if d:
+        db = []
+        if d.get("steps") is not None:
+            db.append(f"steps {d['steps']}")
+        if d.get("cfg_scale") is not None:
+            db.append(f"cfg {d['cfg_scale']}")
+        if d.get("sampling_method"):
+            db.append(f"sampler {d['sampling_method']}")
+        if d.get("width") and d.get("height"):
+            db.append(f"{d['width']}x{d['height']}")
+        if db:
+            bits.append("defaults: " + ", ".join(db))
+    return " · ".join(bits)
 
 
 async def _openai_images(profile, payload, timeout):
@@ -398,6 +515,8 @@ async def generate_image(profile, *, prompt, negative_prompt=None, width=None, h
     w = _clamp(width, MIN_SIZE, MAX_SIZE, DEFAULT_SIZE) if width is not None else DEFAULT_SIZE
     h = _clamp(height, MIN_SIZE, MAX_SIZE, DEFAULT_SIZE) if height is not None else DEFAULT_SIZE
     st = _clamp(steps, MIN_STEPS, MAX_STEPS, None) if steps is not None else None
+    if st is None and profile.get("steps"):
+        st = _clamp(profile.get("steps"), MIN_STEPS, MAX_STEPS, None)
     cf = _clamp_float(cfg, MIN_CFG, MAX_CFG) if cfg is not None else None
     sd = None
     if seed is not None:
@@ -430,7 +549,20 @@ async def generate_image(profile, *, prompt, negative_prompt=None, width=None, h
     if sch:
         payload["scheduler"] = sch
     budget = float(timeout or profile.get("timeout_s") or DEFAULT_TIMEOUT)
-    raw, elapsed = await _openai_images(profile, payload, budget)
+    try:
+        raw, elapsed = await _openai_images(profile, payload, budget)
+    except DiffusionError as exc:
+        # sd-server answers 503 model_not_loaded until a model is loaded; ask
+        # its own status endpoint so the model gets a clear message instead of
+        # a raw HTTP error.
+        status = await sd_server_status(profile)
+        if status and status.get("state") and status.get("state") != "configured":
+            raise DiffusionError(
+                f"the diffusion server has no model loaded (state {status['state']}) — "
+                "load a model in the diffusion server (or its WebUI) first; "
+                f"{sd_status_text(status)}"
+            )
+        raise
     mime, ext, pw, ph = _sniff_image(raw)
     return {
         "ok": True,
@@ -440,6 +572,7 @@ async def generate_image(profile, *, prompt, negative_prompt=None, width=None, h
         "width": pw or w,
         "height": ph or h,
         "seed": sd,
+        "steps": st,
         "sampler": smp or None,
         "scheduler": sch or None,
         "elapsed": elapsed,
