@@ -3467,3 +3467,22 @@ profile `timeout_s` > `DEFAULT_TIMEOUT`), shown in the profile listing
   cap/non-number ValueErrors, round-trip, listing text).
 - `yarn build` OK (`dist/assets/index-D9f4dYt3.js`).
 - Not verified against the real sd-server; installer not rebuilt for this yet.
+
+
+# 2026-12-29 — generate_image sampler/scheduler + model-chosen settings (e7b6758)
+
+- `generate_image` gains `sampler` and `scheduler` args (e.g. euler, dpmpp_2m /
+  karras, uni_pc) sent as `sampler`/`scheduler` in the images/generations body;
+  per-call arg > profile default > omitted (server default). Result header and
+  result dict echo them (`sampler euler · scheduler uni_pc`).
+- `diffusion_profiles` entries gain `sampler`/`scheduler` (trimmed, 60-char cap,
+  validated; shown in the profile listing; editable in Settings → Diffusion
+  profiles).
+- Tool description + casual guidance tell the model: the user may name settings
+  in chat (steps, cfg, width/height, seed, sampler, scheduler) — pass them; when
+  not specified, pick sensible values for the model (turbo/distilled: 4-9 steps,
+  cfg 1; normal: 20-30 steps, cfg 5-7).
+- Harness `repro-diffusion.py`: ALL CHECKS PASSED, 142 PASS (added body fields,
+  profile defaults, per-call override, caps, listing text, header/result echo,
+  schema args). `yarn build` OK (`dist/assets/index-yTuN8qcZ.js`).
+- Unchecked against the real sd-server; installer not rebuilt for this yet.
