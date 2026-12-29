@@ -607,6 +607,62 @@ check("loop: generate_image description sent to the model carries the profile li
       and "A1111" in engine.calls[0]["descs"].get("generate_image", ""),
       engine.calls[0]["descs"].get("generate_image", "")[-120:])
 
+# image_start / image_done: one pair per generate_image call, ordered
+# tool_start -> image_start -> image_done -> tool (the UI spinner contract).
+seq = []
+for e in evs:
+    if "tool_start" in e:
+        seq.append("tool_start")
+    elif "image_start" in e:
+        seq.append("image_start")
+    elif "image_done" in e:
+        seq.append("image_done")
+    elif "tool" in e:
+        seq.append("tool")
+check("loop: image_start/image_done pairs around each generate_image call",
+      seq == ["tool_start", "image_start", "image_done", "tool"] * 2, str(seq))
+starts = [e["image_start"] for e in evs if "image_start" in e]
+check("loop: image_start carries profile + short prompt preview + size",
+      len(starts) == 2 and all(s["profile"] == "LocalSD" for s in starts)
+      and starts[0]["prompt"] == "first fox" and starts[1]["prompt"] == "second fox"
+      and len(starts[0]["prompt"]) <= 120,
+      str(starts))
+dones = [e["image_done"] for e in evs if "image_done" in e]
+check("loop: image_done carries ok + filename + elapsed",
+      len(dones) == 2 and all(d["ok"] is True for d in dones)
+      and [d["filename"] for d in dones] == ["generated-1.png", "generated-2.png"]
+      and all(isinstance(d["elapsed"], (int, float)) for d in dones), str(dones))
+check("loop: ctx.events drained (no leftovers after the round)",
+      ctx2.events == [], str(ctx2.events))
+
+# failure path: the stub server 500s -> image_done ok=False, no image_start leak
+reset_stub("http500")
+conv3 = store.create_conversation(model="stub-model", title="diff-fail", code_mode=False)
+ctx3 = make_ctx(conv3["id"])
+ctx3.engine = ScriptEngine([
+    tool_call("generate_image", {"prompt": "boom", "profile": "LocalSD"}),
+    answer("sorry"),
+])
+
+
+async def run_loop_fail():
+    out = []
+    async for ev in agent_loop.run_tool_loop(ctx3, [{"role": "user", "content": "draw"} ]):
+        out.append(ev)
+    return out
+
+
+evs_fail = asyncio.run(run_loop_fail())
+fail_done = [e["image_done"] for e in evs_fail if "image_done" in e]
+check("loop: failed generation still emits image_done ok=False with the error",
+      len(fail_done) == 1 and fail_done[0]["ok"] is False and fail_done[0].get("error"),
+      str(fail_done))
+check("loop: failed generation emits image_start before image_done",
+      [k for e in evs_fail for k in e if k in ("image_start", "image_done")]
+      == ["image_start", "image_done"],
+      str([k for e in evs_fail for k in e if k in ("image_start", "image_done")]))
+reset_stub()
+
 # /api/chat wire (casual + build)
 async def fake_supports_tools(model):
     return True
@@ -787,6 +843,20 @@ app_src = (ROOT / "frontend" / "src" / "App.jsx").read_text(encoding="utf-8")
 check("App.jsx: diffusion_profiles payload + state + prop",
       "diffusion_profiles: diffusionProfiles" in app_src and "setDiffusion(" in app_src
       and "diffusionProfiles={diffusion.profiles}" in app_src)
+api_src = (ROOT / "frontend" / "src" / "api.js").read_text(encoding="utf-8")
+check("api.js: dispatches onImageStart / onImageDone",
+      "if (obj.image_start) handlers.onImageStart?.(obj.image_start)" in api_src
+      and "if (obj.image_done) handlers.onImageDone?.(obj.image_done)" in api_src)
+check("App.jsx: onImageStart pushes a spinner line, onImageDone replaces it",
+      "onImageStart: (e) =>" in app_src and "onImageDone: (e) =>" in app_src
+      and "// generating image" in app_src and "// image ready: " in app_src
+      and "// image failed: " in app_src and "spinner: true" in app_src
+      and "pendingImageRef" in app_src)
+check("ChatView.jsx: system line renders the spinner class when m.spinner",
+      'className="image-spinner"' in chat and "m.spinner" in chat)
+css_src = (ROOT / "frontend" / "src" / "index.css").read_text(encoding="utf-8")
+check("index.css: .image-spinner + image-spin keyframes",
+      ".image-spinner {" in css_src and "@keyframes image-spin" in css_src)
 intro_src = (ROOT / "frontend" / "src" / "components" / "EngineIntro.jsx").read_text(encoding="utf-8")
 check("EngineIntro.jsx: [ test ] button on the diffusion card form -> /api/diffusion/test",
       "async function testDiffusion()" in intro_src and "'/api/diffusion/test'" in intro_src

@@ -83,7 +83,8 @@ Last cleaned 2026-12-28: every item built as of today was purged (history in `se
       (proposed 2026-12-29; BUILT 2026-12-29, uncommitted —
       `backend/vram.py`, `evict_orchestrator` + `vram_budget_mb` settings,
       profile `vram_mb`, `repro-vram-evict.py` 0 FAIL; see session-log.
-      Vision-aware tool result + image_start/image_done events deferred).** The orchestrator model can be
+      Vision-aware tool result deferred; image_start/image_done events BUILT
+      2026-12-29).** The orchestrator model can be
       evicted from VRAM (and, with `--no-mmap`, from RAM) so a local diffusion
       server can occupy the volume; the tool loop already resumes the
       orchestrator on the next engine call (the tool result is appended to
@@ -103,7 +104,7 @@ Last cleaned 2026-12-28: every item built as of today was purged (history in `se
         settings PATCH pattern for the new toggle.
 - [ ] **Diffusion server integration (proposed 2026-12-28; Phase 0 BUILT
       2026-12-28, uncommitted — `backend/diffusion.py`, `diffusion_profiles`,
-      `generate_image`, ImageBlock, `repro-diffusion.py` 94 checks; see
+      `generate_image`, ImageBlock, `repro-diffusion.py` 120 checks; see
       session-log). Phases 1-3 remain.** A
       `generate_image` tool that calls a user-configured diffusion server —
       same pattern as subagents (profile settings → tool description injection
@@ -153,8 +154,9 @@ Last cleaned 2026-12-28: every item built as of today was purged (history in `se
         SD.Next); `comfy` = POST `/prompt` workflow JSON → poll
         `/history/{id}` → GET `/view` (defer). Start with openai_images +
         a1111.
-      - **Events:** reuse `tool_start`/`tool`; optionally `image_start`/
-        `image_done` for a spinner during 30s–5min generation. Result string:
+      - **Events:** reuse `tool_start`/`tool`; `image_start`/`image_done`
+        BUILT 2026-12-29 for a spinner during 30s–5min generation
+        (`ctx.events` queue drained live by `run_tool_loop`). Result string:
         `[image ok] assets/hero.png · 1024x1024 · 18s · seed 1234` + markdown
         `![hero](/api/attachments/12)` (casual). Never base64 multi-MB into
         the tool result.

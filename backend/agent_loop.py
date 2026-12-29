@@ -21,7 +21,7 @@ import asyncio
 import json
 import re
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Optional
 
 import context_summary
@@ -334,6 +334,10 @@ class ToolContext:
     persist: bool = True
     max_rounds: int = MAX_TOOL_ROUNDS
     depth: int = 0
+    # Mid-tool event channel: execute_tool emits no events, so a long tool
+    # (generate_image) appends {"image_start": ...} / {"image_done": ...} here
+    # and run_tool_loop drains + yields them while the call is still running.
+    events: list = field(default_factory=list)
 
 
 @dataclass
@@ -894,6 +898,14 @@ async def _generate_image(arguments, ctx):
             return None
 
     width, height, steps, cfg, seed = (_num(k) for k in ("width", "height", "steps", "cfg", "seed"))
+    # image_start/image_done: the UI shows a spinner for the whole render
+    # (30s–5min on a local server). run_tool_loop drains ctx.events live.
+    ctx.events.append({"image_start": {
+        "profile": profile["label"],
+        "prompt": prompt[:120],
+        "width": int(width) if width is not None else None,
+        "height": int(height) if height is not None else None,
+    }})
     # VRAM-aware eviction: a local diffusion server needs the volume the
     # orchestrator is holding; the next engine call reloads it automatically.
     evict_note = await vram.evict_for_diffusion(profile, ctx)
@@ -909,6 +921,7 @@ async def _generate_image(arguments, ctx):
             seed=int(seed) if seed is not None else None,
         )
     except Exception as exc:
+        ctx.events.append({"image_done": {"ok": False, "error": str(exc)}})
         return ToolOutcome(result={"exit": 1}, result_text=f"[image error: {exc}]")
 
     # [image N] = the conversation-wide image number attach_to_message will
@@ -926,6 +939,7 @@ async def _generate_image(arguments, ctx):
         ref = _main._store_attachment(ctx.conversation_id, filename, res["mime"], res["data"])
     except Exception as exc:
         detail = getattr(exc, "detail", None) or str(exc)
+        ctx.events.append({"image_done": {"ok": False, "error": str(detail)}})
         return ToolOutcome(result={"exit": 1}, result_text=(
             f"[image error: generated the image but could not save it to this chat: {detail}]"
         ))
@@ -933,6 +947,9 @@ async def _generate_image(arguments, ctx):
     if res.get("seed") is not None:
         bits.append(f"seed {res['seed']}")
     bits.append(f"[image {n}]")
+    ctx.events.append({"image_done": {
+        "ok": True, "filename": filename, "elapsed": res["elapsed"],
+    }})
     result_text = (
         f"[image ok] " + " · ".join(bits) + evict_note + "\n"
         f"![{filename}](/api/attachments/{ref['id']})"
@@ -1248,6 +1265,16 @@ async def context_usage(stats, ctx, working):
     return used, limit
 
 
+def _drain_events(ctx):
+    """Pop the mid-tool events a tool appended to ctx.events (image_start /
+    image_done). execute_tool emits nothing itself, so this is the only way a
+    long tool reaches the NDJSON stream while it is still running."""
+    out = []
+    while ctx.events:
+        out.append(ctx.events.pop(0))
+    return out
+
+
 async def run_tool_loop(ctx, working):
     """The tool round loop from /api/chat, as an async generator of event dicts.
 
@@ -1376,7 +1403,21 @@ async def run_tool_loop(ctx, working):
                 outcome = box.get("outcome") or ToolOutcome(
                     result={"exit": 1}, result_text="[subagent error: no result]")
             else:
-                outcome = await execute_tool(name, arguments, ctx)
+                # Run the tool as a task and drain ctx.events while it works,
+                # so a long tool (generate_image) streams image_start before
+                # it finishes instead of both events arriving at the end.
+                task = asyncio.create_task(execute_tool(name, arguments, ctx))
+                try:
+                    while not task.done():
+                        for ev in _drain_events(ctx):
+                            yield ev
+                        await asyncio.sleep(0.05)
+                    outcome = task.result()
+                finally:
+                    if not task.done():
+                        task.cancel()
+                for ev in _drain_events(ctx):
+                    yield ev
             row = (store.add_message(ctx.conversation_id, "tool", outcome.result_text)
                    if ctx.persist else {"id": None})
             if (ctx.persist and row.get("id") and isinstance(outcome.result, dict)

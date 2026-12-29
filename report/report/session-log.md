@@ -3316,3 +3316,62 @@ uncommitted).
 - `image_start` / `image_done` events deferred: `execute_tool` emits no events.
 - The reload time is not measured (`· orchestrator reloaded (8.2s)` not
   implemented); the tool row only reports the eviction and its size estimate.
+
+---
+
+# 2026-12-29 — image_start / image_done events (diffusion spinner)
+
+Closes the item deferred from diffusion Phase 0 and the VRAM-eviction work: the
+UI now shows a spinner while a diffusion image renders instead of a silent
+`// running tool: generate_image ...` line for 30s–5min.
+
+## Backend (`backend/agent_loop.py`)
+- `ToolContext.events: list = field(default_factory=list)` — the mid-tool event
+  channel. `execute_tool` still emits nothing; a long tool appends to this list.
+- `_drain_events(ctx)` pops the whole list and returns it as a list of event
+  dicts; `run_tool_loop` yields each one.
+- The non-subagent branch now runs `asyncio.create_task(execute_tool(...))` and
+  polls every 50 ms, draining and yielding while the task is still running,
+  then drains once more after `task.result()`. Without the task both events
+  would only arrive after the render finished. `finally: if not task.done():
+  task.cancel()` preserves the disconnect semantics (closing the parent
+  generator cancels the tool task).
+- `_generate_image` appends `image_start {profile, prompt (120-char preview),
+  width, height}` right before the VRAM eviction + adapter call, and
+  `image_done {ok: true, filename, elapsed}` after the attachment is stored, or
+  `image_done {ok: false, error}` on an adapter failure / failed attachment
+  save. Argument-validation rejections return before the render starts, so they
+  emit no events. Event order per call: `tool_start` → `image_start` →
+  `image_done` → `tool`. The `[image ok]` row format is unchanged.
+
+## Frontend
+- `api.js`: `onImageStart` / `onImageDone` dispatch, mirroring
+  `onToolStart` / `onTool`.
+- `App.jsx`: `pendingImageRef`; `onImageStart` pushes a system line
+  `// generating image (profile · WxH) ...` with `spinner: true`;
+  `onImageDone` rewrites that same line to `// image ready: <file> · <Ns>` or
+  `// image failed: <error>` and clears the flag.
+- `ChatView.jsx`: a system message with `m.spinner` renders
+  `<span className="image-spinner" />` before the text.
+- `index.css`: `.image-spinner` (8px ring, accent border, transparent top) +
+  `@keyframes image-spin` (0.8s linear).
+
+## Verification
+- `repro-diffusion.py`: 120 checks, ALL CHECKS PASSED. New checks: the
+  `tool_start/image_start/image_done/tool` sequence twice in one round, both
+  `image_start` payloads (profile + prompt preview + size), both `image_done`
+  payloads (ok + filename + elapsed), `ctx.events` drained empty, the HTTP-500
+  path (`image_done ok=false` with the error, still after `image_start`), and
+  frontend source checks (api.js dispatch, App.jsx handlers, ChatView spinner,
+  index.css keyframes) + the rebuilt bundle.
+- No regressions: `repro-vram-evict.py` 0 FAIL, `repro-context-fork.py` all
+  checks passed, `repro-agent-loop.py` ALL CHECKS PASSED (the parent event
+  sequence still matches the direct `run_tool_loop` sequence).
+- `npm run build` OK (`dist/assets/index-DdFBw2tV.js`).
+
+## Not verified / deferred
+- No real diffusion server was exercised: the events are proven against the
+  stub HTTP server in the harness, not against a live render, so the real
+  spinner duration is unmeasured.
+- The spinner is a static CSS ring — no elapsed-time counter in the line.
+- Vision-aware tool result still deferred (unchanged).

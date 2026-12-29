@@ -191,6 +191,8 @@ export async function streamChat(body, handlers, signal) {
       if (obj.user_id) handlers.onUserId?.(obj.user_id)
       if (obj.tool_start) handlers.onToolStart?.(obj.tool_start)
       if (obj.tool) handlers.onTool?.(obj.tool)
+      if (obj.image_start) handlers.onImageStart?.(obj.image_start)
+      if (obj.image_done) handlers.onImageDone?.(obj.image_done)
       if (obj.context_warn) handlers.onContextWarn?.(obj.context_warn)
       if (obj.stats) handlers.onStats?.(obj.stats)
       if (obj.done) {

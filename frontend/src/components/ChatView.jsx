@@ -553,6 +553,7 @@ export default function ChatView({ messages, status, streaming, showStats, onLoa
               <UserMsg key={m.id} m={m} streaming={streaming} onResendFrom={onResendFrom} />
             ) : m.role === 'system' ? (
               <div key={m.id} className="msg system">
+                {m.spinner ? <span className="image-spinner" aria-hidden="true" /> : null}
                 <Linkified text={m.content} />
               </div>
             ) : m.role === 'tool' ? (

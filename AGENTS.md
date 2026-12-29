@@ -479,7 +479,8 @@ report/report/session-log.md; multi-engine sections added 2026-12-19.)
   row via `attach_to_message` so `[image N]` in the result text is the real
   per-conversation idx. Result string: `[image ok] generated-1.png · WxH ·
   Ns · seed N · [image N]` + `![generated-1.png](/api/attachments/<id>)` —
-  never base64. Events: tool_start/tool only (no image_start/image_done).
+  never base64. Events: tool_start/tool + `image_start`/`image_done` (see
+  "Image generation events" below).
 - **Frontend:** ChatView `ImageBlock` (tool rows starting `[image ok]`:
   thumbnail + header + `[ open ]` / `[ download ]`) and a react-markdown `img`
   override that renders `/api/attachments/*` as `ChatImage` (click → artifact
@@ -523,7 +524,7 @@ report/report/session-log.md; multi-engine sections added 2026-12-19.)
   `build_pptx` image use, comfy workflow adapter, `generate_video`, gallery
   strip, mask-drawing UI, custom HTTP-template kind. No real diffusion server
   was tested — the adapter was verified against a stub HTTP server only.
-- Harness: `report/report/repro-diffusion.py` (110 checks: registry/schema,
+- Harness: `report/report/repro-diffusion.py` (120 checks: registry/schema,
   profile 422s + caps + round-trip, inject/resolve, adapter vs a local stub
   server incl. 500/non-JSON/url/non-image/oversize/timeout/unreachable,
   execute_tool e2e + clamps + Phase 1 rejections, run_tool_loop two-image
@@ -569,8 +570,7 @@ report/report/session-log.md; multi-engine sections added 2026-12-19.)
   `evict_orchestrator` / `vram_budget_mb`.
 - **NOT done:** the vision-aware tool result (an image in a tool row needs an
   `images` field on the tool message, which the tool role does not carry —
-  it would mean re-sending the image as a user message) and
-  `image_start`/`image_done` events (the dispatch layer emits no events).
+  it would mean re-sending the image as a user message).
   No real diffusion server or GPU was exercised — the unload path is verified
   with a spy engine.
 - Harness: `report/report/repro-vram-evict.py` (settings + profile 422s and
@@ -633,6 +633,39 @@ report/report/session-log.md; multi-engine sections added 2026-12-19.)
 - **NOT in v1:** attachment copy on fork, a streaming fork progress event, a
   settings UI for the two thresholds (API only), and any live-engine
   verification of the summary turn (fake `stream_chat` in the harness).
+
+## Image generation events — image_start / image_done (2026-12-29)
+
+- **Channel:** `execute_tool` emits no events, so `ToolContext` gains
+  `events: list = field(default_factory=list)`. A long tool appends
+  `{"image_start": ...}` / `{"image_done": ...}` to `ctx.events`;
+  `run_tool_loop` drains it with `_drain_events(ctx)` (pop-all → list).
+- **Live, not batched:** the non-subagent branch runs
+  `asyncio.create_task(execute_tool(...))` and polls every 50 ms
+  (`while not task.done(): drain → yield; await asyncio.sleep(0.05)`), then
+  drains once more after `task.result()`. Without the task the events would
+  only surface after the render finished, which is the whole point of the
+  spinner. `finally: if not task.done(): task.cancel()` keeps disconnect
+  semantics (closing the parent generator cancels the tool task).
+- **Order per call:** `tool_start` → `image_start` → `image_done` → `tool`.
+- **Shapes:** `image_start {profile, prompt (120-char preview), width, height}`
+  (width/height null when the model omitted them — the adapter clamps);
+  `image_done {ok, filename, elapsed}` on success,
+  `image_done {ok: false, error}` on adapter failure or a failed attachment
+  save. No event is emitted for the argument-validation rejections (they
+  return before the render starts).
+- **Frontend:** `api.js` dispatches `onImageStart` / `onImageDone` (mirrors
+  `onToolStart`/`onTool`). App.jsx `onImageStart` pushes a system line
+  `// generating image (profile · WxH) ...` with `spinner: true` and records
+  `pendingImageRef`; `onImageDone` rewrites that same line to
+  `// image ready: <filename> · <elapsed>s` or `// image failed: <error>` and
+  clears the flag. ChatView renders `<span className="image-spinner" />` for a
+  system message with `m.spinner`; `index.css` has `.image-spinner` +
+  `@keyframes image-spin` (8px ring, 0.8s linear). The `[image ok]` tool row
+  format is unchanged.
+- Harness: `repro-diffusion.py` covers the event sequence, both payloads, the
+  drained queue, the HTTP-500 path (`image_done ok=false`), and the frontend
+  source + built-bundle strings.
 
 ## /web browser pane (right split pane)
 

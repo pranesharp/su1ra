@@ -202,6 +202,7 @@ export default function App() {
   const abortRef = useRef(null)
   const modelPullRef = useRef(null)
   const pendingToolRef = useRef(null)
+  const pendingImageRef = useRef(null)
   // Deltas/stats must target the streaming assistant message BY ID, never by
   // position: mid-stream system lines (background unload notes, tool status)
   // would otherwise hijack following tokens into the wrong bubble and even
@@ -1506,7 +1507,29 @@ export default function App() {
           onToolStart: (t) => {
             const id = ++idRef.current
             pendingToolRef.current = id
-            setMessages((prev) => [...prev, { id, role: 'system', content: `// running tool: ${t.name} …` }])
+            setMessages((prev) => [...prev, { id, role: 'system', content: `// running tool: ${t.name} ...` }])
+          },
+          onImageStart: (e) => {
+            const id = ++idRef.current
+            pendingImageRef.current = id
+            const bits = [e.profile, e.width && e.height ? `${e.width}x${e.height}` : ''].filter(Boolean)
+            setMessages((prev) => [...prev, {
+              id,
+              role: 'system',
+              spinner: true,
+              content: `// generating image${bits.length ? ` (${bits.join(' · ')})` : ''} ...`,
+            }])
+          },
+          onImageDone: (e) => {
+            const id = pendingImageRef.current
+            pendingImageRef.current = null
+            setMessages((prev) => prev.map((m) => (m.id === id ? {
+              ...m,
+              spinner: false,
+              content: e.ok
+                ? `// image ready: ${e.filename || 'image'}${e.elapsed != null ? ` · ${e.elapsed}s` : ''}`
+                : `// image failed: ${e.error || 'unknown error'}`,
+            } : m)))
           },
           onTool: (t) => {
             const nextAssistantId = ++idRef.current
